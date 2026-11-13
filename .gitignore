@@ -1,0 +1,4 @@
+.env
+network-server/.env
+network-server/configuration/mosquitto/config/passwd
+network-server/configuration/chirpstack/*.toml
