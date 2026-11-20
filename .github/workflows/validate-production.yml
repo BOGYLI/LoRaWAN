@@ -1,0 +1,28 @@
+name: Validate production release
+
+on:
+  pull_request:
+    branches:
+      - production
+
+permissions:
+  contents: read
+
+jobs:
+  validate-gateway-configuration:
+    name: Validate gateway configuration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out proposed release
+        uses: actions/checkout@v5
+
+      - name: Verify deployment files exist
+        run: |
+          test -f gateways/balena.yml
+          test -f gateways/docker-compose.yml
+
+      - name: Validate Docker Compose configuration
+        env:
+          TS_AUTHKEY: validation-only-key
+        run: docker compose -f gateways/docker-compose.yml config -q

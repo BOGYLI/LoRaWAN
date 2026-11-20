@@ -5,6 +5,13 @@ on:
     branches:
       - production
 
+permissions:
+  contents: read
+
+concurrency:
+  group: balena-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy production release
