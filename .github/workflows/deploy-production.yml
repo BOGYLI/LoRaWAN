@@ -1,0 +1,23 @@
+name: Deploy to balena (Production)
+
+on:
+  push:
+    branches:
+      - production
+
+jobs:
+  deploy:
+    name: Deploy production release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Deploy to balenaCloud
+        uses: balena-io/deploy-to-balena-action@master
+        with:
+          balena_token: ${{ secrets.BALENA_TOKEN }}
+          fleet: g_valentin_sutter_valis_world/lorawan-gateways
+          default_branch: production
+          source: gateways
