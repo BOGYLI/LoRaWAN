@@ -43,6 +43,28 @@ Das Gateway wird aus dem Repository-Hauptverzeichnis unabhängig vom Netzwerkser
 balena push <fleet-name> --source ./gateways
 ```
 
+## Produktions-Release
+
+balenaCloud wird ausschließlich durch den GitHub-Workflow
+`.github/workflows/deploy-production.yml` aktualisiert. Dieser Workflow startet
+nur nach einem Push auf den Branch `production`; ein Merge eines freigegebenen
+Release-Pull-Requests löst den Deployment aus.
+
+Der Release-Ablauf ist:
+
+1. Änderungen normal in `main` zusammenführen.
+2. Einen Pull Request von `main` nach `production` öffnen.
+3. Der Check **Validate gateway configuration** muss erfolgreich sein und ein
+   Review muss den Pull Request freigeben.
+4. Den Pull Request mergen. Erst dieser Merge startet das balena-Deployment.
+
+In GitHub muss der Branch `production` geschützt sein: Pull Requests
+erzwingen, mindestens ein Approval sowie den Check **Validate gateway
+configuration** verlangen, veraltete Approvals bei neuen Commits verwerfen und
+direkte Pushes, Force-Pushes und Löschen des Branches verbieten. Das Repository
+Secret `BALENA_TOKEN` enthält den balenaCloud-API-Token; es darf nicht in eine
+Datei im Repository geschrieben werden.
+
 Nach dem Deployment die Gateway-EUI in den `concentratord`-Logs ablesen und diese EUI sowohl in TTN als auch in ChirpStack registrieren:
 
 ```bash
