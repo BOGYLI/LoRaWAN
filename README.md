@@ -44,6 +44,7 @@ Die Weiterleitung erfolgt direkt auf dem Gateway. Dadurch bleibt die Verbindung 
 - [Gateway](gateways/README.md) – Raspberry Pi 4 mit Waveshare SX1302 HAT, balenaOS und balenaCloud.
 - [Privater Netzwerkserver](network-server/README.md) – ChirpStack mit PostgreSQL, Redis und Mosquitto unter Docker Compose.
 - [Temperatur-/Feuchtigkeitssensor](sensors/temperature-humidity/) – Arduino-/ESP32-Sketch für einen Heltec-LoRa-Sensor.
+- [Release-Workflow](docs/release-workflow.md) – Freigabe von `main` nach `production` und automatisches balenaCloud-Deployment.
 
 ## Aktueller Status
 
