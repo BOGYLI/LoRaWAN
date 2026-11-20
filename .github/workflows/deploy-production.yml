@@ -20,3 +20,4 @@ jobs:
           balena_token: ${{ secrets.BALENA_TOKEN }}
           fleet: g_valentin_sutter_valis_world/lorawan-gateways
           default_branch: production
+          source: gateways
