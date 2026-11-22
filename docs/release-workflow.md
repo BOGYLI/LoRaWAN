@@ -94,8 +94,10 @@ Nach erfolgreicher Prüfung den Pull Request reviewen und freigeben.
 ### 5. Mergen und Deployment beobachten
 
 Den Pull Request nach `production` mergen. GitHub startet anschließend
-automatisch **Deploy to balena (Production)**. Kein zusätzlicher `balena push`
-und kein manueller Push nach `production` ist erforderlich.
+automatisch **Deploy to balena (Production)**. Nach einem erfolgreichen
+Deployment synchronisiert der Workflow `main` automatisch mit dem
+Release-Merge-Commit. Kein zusätzlicher `balena push` und kein manueller Push
+nach `production` oder `main` ist erforderlich.
 
 ## Release verifizieren
 
@@ -116,13 +118,21 @@ Ein erfolgreicher balena-Release ist der Nachweis für den Deployment-Schritt;
 die GitHub-Actions-Logs sind der Nachweis für den verwendeten Commit und die
 vorherige Validierung.
 
-## Nach einem Release weiterarbeiten
+## Nach einem Release: automatische Synchronisierung
 
-Nach einem Merge darf `production` einen Commit vor `main` liegen. Dieser
-zusätzliche Commit ist normalerweise nur der GitHub-Merge-Commit; er enthält
-keine zusätzlichen Änderungen. Es ist deshalb nicht nötig, `production` zurück
-nach `main` zu mergen. Für die nächste Änderung einfach wieder auf `main`
-wechseln, aktualisieren und die Schritte oben wiederholen.
+Nach dem Merge liegt `production` normalerweise einen Commit vor `main`. Dieser
+zusätzliche Commit ist der GitHub-Merge-Commit des Release-Pull-Requests. Der
+Deployment-Workflow übernimmt ihn nach einem erfolgreichen balena-Deployment
+automatisch nach `main`.
+
+Die Synchronisierung akzeptiert nur einen Fast-Forward: Sie bricht ab, falls
+inzwischen neue Änderungen auf `main` gelandet sind, und überschreibt niemals
+Commits. Bei Erfolg zeigen `main` und `production` wieder auf denselben Commit.
+Der automatische Push geht nur nach `main` und startet daher kein weiteres
+balena-Deployment.
+
+Für die nächste Änderung wieder auf `main` arbeiten und den Release-Ablauf oben
+wiederholen.
 
 ## Fehler und Rücknahme
 
