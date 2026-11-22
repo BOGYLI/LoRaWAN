@@ -28,3 +28,24 @@ jobs:
           fleet: g_valentin_sutter_valis_world/lorawan-gateways
           default_branch: production
           source: gateways
+
+  sync-main:
+    name: Synchronize main with production
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out deployed production commit
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Confirm main can fast-forward safely
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor origin/main HEAD
+
+      - name: Fast-forward main to the deployed commit
+        run: git push origin HEAD:refs/heads/main
