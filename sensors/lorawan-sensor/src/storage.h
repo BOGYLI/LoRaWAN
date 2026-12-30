@@ -1,0 +1,49 @@
+#pragma once
+
+#include <Arduino.h>
+
+// Active network selection. Credentials + LoRaWAN session state are stored
+// per network so the device can switch between TTN and self-hosted ChirpStack.
+enum NetworkId : uint8_t {
+  NET_TTN = 0,
+  NET_CS  = 1,
+};
+
+// Runtime settings (persisted in NVS).
+struct Settings {
+  uint8_t  activeNetwork; // NetworkId
+  uint32_t intervalS;     // uplink interval in seconds
+  uint32_t windowS;       // seconds to stay awake after boot for serial config
+  bool     devMode;       // true = stay awake (dev), false = deep-sleep cycle
+};
+
+// OTAA credentials for one network. EUIs are passed to RadioLib as uint64_t
+// (big-endian hex string parsed to an integer); AppKey is the raw AES-128 key.
+struct NetworkKeys {
+  uint64_t joinEUI;      // JoinEUI / AppEUI (16 hex chars)
+  uint64_t devEUI;       // DevEUI (16 hex chars)
+  uint8_t  appKey[16];   // AES-128 AppKey (32 hex chars)
+  bool     hasKeys;
+};
+
+// Open the NVS namespace. Returns false if NVS could not be opened.
+bool storageInit();
+
+// Settings
+Settings settingsLoad();
+void     settingsSave(const Settings& s);
+
+// Per-network OTAA keys
+NetworkKeys keysLoad(NetworkId net);
+void        keysSave(NetworkId net, const NetworkKeys& k);
+
+// Per-network opaque blobs (LoRaWAN persistence + session buffers).
+// Sizes are supplied by the caller (lora.cpp owns the RadioLib-sized buffers).
+bool blobLoad(NetworkId net, const char* tag, uint8_t* buf, size_t maxLen, size_t& outLen);
+bool blobSave(NetworkId net, const char* tag, const uint8_t* buf, size_t len);
+void blobErase(NetworkId net, const char* tag);
+
+// Helpers
+const char* networkName(NetworkId net);            // "ttn" / "cs"
+bool        networkFromName(const char* name, NetworkId& out);
+bool        keysValid(const NetworkKeys& k);

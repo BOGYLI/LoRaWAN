@@ -1,0 +1,163 @@
+#include "lora.h"
+#include "config.h"
+#include <RadioLib.h>
+#include <SPI.h>
+#include <string.h>
+
+// --- Radio objects ---------------------------------------------------------
+// Use the Module(cs, irq, rst, gpio, SPIClass&) constructor so the HAL keeps
+// initInterface=false; we begin SPI ourselves with the Heltec V4 pins below.
+// (The default 4-arg constructor would reset SPI to default pins in spiBegin.)
+static Module     loraModule(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY, SPI);
+static SX1262     radio(&loraModule);
+static LoRaWANNode node(&radio, &EU868, LORAWAN_SUBBAND);
+
+// RAM mirrors of the RadioLib persistence / session buffers. The store/restore
+// callbacks move data between these and the node's internal buffers; NVS blob
+// functions move data between these and flash.
+static uint8_t persistBuf[RADIOLIB_LORAWAN_PERSISTENCE_BUF_SIZE];
+static uint8_t sessionBuf[RADIOLIB_LORAWAN_SESSION_BUF_SIZE];
+
+static NetworkId activeNet = NET_TTN;
+
+// --- Persistence / session callbacks ---------------------------------------
+static void storePersistCb(uint8_t* buf, size_t len) {
+  if (len > sizeof(persistBuf)) len = sizeof(persistBuf);
+  memcpy(persistBuf, buf, len);
+}
+static void restorePersistCb(uint8_t* buf, size_t len) {
+  if (len > sizeof(persistBuf)) len = sizeof(persistBuf);
+  memcpy(buf, persistBuf, len);
+}
+static void storeSessionCb(uint8_t* buf, size_t len) {
+  if (len > sizeof(sessionBuf)) len = sizeof(sessionBuf);
+  memcpy(sessionBuf, buf, len);
+}
+static void restoreSessionCb(uint8_t* buf, size_t len) {
+  if (len > sizeof(sessionBuf)) len = sizeof(sessionBuf);
+  memcpy(buf, sessionBuf, len);
+}
+
+// --- Public API ------------------------------------------------------------
+bool loraInit() {
+  // Begin SPI on the Heltec V4 LoRa pins BEFORE radio.begin().
+  SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_NSS);
+
+  // Power and enable the external amplifier. Both lines stay HIGH while awake.
+  pinMode(LORA_AMP_POWER, OUTPUT);
+  pinMode(LORA_AMP_ENABLE, OUTPUT);
+  digitalWrite(LORA_AMP_POWER, HIGH);
+  digitalWrite(LORA_AMP_ENABLE, HIGH);
+
+  // Heltec V4 uses a 1.8 V TCXO (RadioLib default is 1.6 V).
+  radio.tcxoVoltage = RadioLibTCXOVoltage_t::Voltage1V8;
+
+  // Compensate for the external amplifier's gain so the power at the antenna
+  // equals LORA_OUTPUT_POWER_DBM. Must be set before begin() to take effect.
+  radio.setOutputPowerOffset(LORA_PA_OFFSET_DBM);
+
+  ConfigLoRa_t cfg;
+  cfg.frequency       = RADIOLIB_UNIT_MEGA(868);
+  cfg.bandwidth       = RADIOLIB_UNIT_KILO(125);
+  cfg.spreadingFactor = 7;
+  cfg.codingRate      = 5;
+  cfg.syncWord        = 0x12;
+  cfg.preambleLength  = 8;
+  cfg.power           = LORA_OUTPUT_POWER_DBM;
+
+  int16_t st = radio.begin(cfg);
+  if (st != RADIOLIB_ERR_NONE) {
+    Serial.printf("[lora] radio.begin failed: %d\n", (int)st);
+    return false;
+  }
+
+  // Let the radio drive the amplifier TX-enable line: RadioLib pulls it HIGH only
+  // during transmission (Module::setRfSwitchState). The RX-enable line is unused.
+  radio.setRfSwitchPins(RADIOLIB_NC, LORA_TX_CTRL);
+
+  Serial.println("[lora] SX1262 ready");
+  return true;
+}
+
+bool loraJoin() {
+  Settings s = settingsLoad();
+  activeNet = (NetworkId)s.activeNetwork;
+
+  NetworkKeys k = keysLoad(activeNet);
+  if (!keysValid(k)) {
+    Serial.println("[lora] no valid OTAA keys for active network");
+    return false;
+  }
+
+  // Load any persisted LoRaWAN state from NVS into the RAM buffers first.
+  size_t n;
+  bool hasPersist = blobLoad(activeNet, "persist", persistBuf, sizeof(persistBuf), n);
+  bool hasSession = blobLoad(activeNet, "session", sessionBuf, sizeof(sessionBuf), n);
+
+  // Wire persistence callbacks before touching the node buffers.
+  node.setCallbackStorePersistence(storePersistCb);
+  node.setCallbackStoreSession(storeSessionCb);
+  node.setCallbackRestorePersistence(restorePersistCb);
+  node.setCallbackRestoreSession(restoreSessionCb);
+
+  // beginOTAA clears the internal buffers and installs the keys (rev=0: nwkKey=nullptr).
+  node.beginOTAA(k.joinEUI, k.devEUI, nullptr, k.appKey);
+
+  // Try to restore a persisted session so we do not have to re-join every wake.
+  if (hasPersist && hasSession) {
+    node.loadBuffers();
+    if (node.isActivated()) {
+      Serial.println("[lora] session restored from NVS");
+      return true;
+    }
+    Serial.println("[lora] persisted session invalid, re-joining");
+  }
+
+  // Fresh OTAA join. On success RadioLib saves both buffers via the store
+  // callbacks, so persistBuf/sessionBuf hold the new session state.
+  int16_t st = node.activateOTAA();
+  if (st == RADIOLIB_LORAWAN_NEW_SESSION) {
+    Serial.println("[lora] joined via OTAA");
+    blobSave(activeNet, "persist", persistBuf, sizeof(persistBuf));
+    blobSave(activeNet, "session", sessionBuf, sizeof(sessionBuf));
+    return true;
+  }
+  Serial.printf("[lora] join failed: %d\n", (int)st);
+  return false;
+}
+
+int16_t loraSend(const uint8_t* payload, size_t len) {
+  if (!node.isActivated()) return RADIOLIB_ERR_NETWORK_NOT_JOINED;
+  int16_t st = node.sendReceive(payload, len, LORAWAN_FPORT, false, nullptr, nullptr);
+  if (st >= 0) {
+    // sendReceive updated the session buffer (frame counters) via the store
+    // callback; persist it so the next wake resumes from the right counters.
+    blobSave(activeNet, "session", sessionBuf, sizeof(sessionBuf));
+  }
+  return st;
+}
+
+bool loraIsJoined() {
+  return node.isActivated();
+}
+
+bool loraSetNetwork(NetworkId net) {
+  Settings s = settingsLoad();
+  s.activeNetwork = net;
+  settingsSave(s);
+  return loraJoin();
+}
+
+void loraClearSession() {
+  blobErase(activeNet, "persist");
+  blobErase(activeNet, "session");
+  loraJoin();
+}
+
+void loraPowerDown() {
+  radio.sleep();
+}
+
+NetworkId loraActiveNetwork() {
+  return activeNet;
+}
