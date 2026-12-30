@@ -23,12 +23,18 @@ Settings settingsLoad() {
     s.intervalS = DEFAULT_INTERVAL_S;
     s.windowS = DEFAULT_WINDOW_S;
     s.devMode = true;
+    s.paOffsetDb = (int8_t)LORA_PA_OFFSET_DBM;
+    s.dutyCycle = DEFAULT_DUTY_CYCLE;
+    s.oledMode = DEFAULT_OLED_MODE;
     return s;
   }
   s.activeNetwork = prefs.getUChar("net", NET_TTN);
   s.intervalS     = prefs.getUInt("interval", DEFAULT_INTERVAL_S);
   s.windowS       = prefs.getUInt("window", DEFAULT_WINDOW_S);
   s.devMode       = prefs.getBool("devmode", true);
+  s.paOffsetDb    = prefs.getChar("paoff", (char)LORA_PA_OFFSET_DBM);
+  s.dutyCycle     = prefs.getBool("duty", DEFAULT_DUTY_CYCLE);
+  s.oledMode      = prefs.getUChar("oled", DEFAULT_OLED_MODE);
   return s;
 }
 
@@ -38,6 +44,9 @@ void settingsSave(const Settings& s) {
   prefs.putUInt("interval", s.intervalS);
   prefs.putUInt("window", s.windowS);
   prefs.putBool("devmode", s.devMode);
+  prefs.putChar("paoff", (char)s.paOffsetDb);
+  prefs.putBool("duty", s.dutyCycle);
+  prefs.putUChar("oled", s.oledMode);
 }
 
 static void netKey(NetworkId net, const char* suffix, char* out, size_t outLen) {

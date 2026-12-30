@@ -69,9 +69,12 @@ bool loraInit() {
   // Heltec V4 uses a 1.8 V TCXO (RadioLib default is 1.6 V).
   radio.tcxoVoltage = RadioLibTCXOVoltage_t::Voltage1V8;
 
-  // Compensate for the external amplifier's gain so the power at the antenna
-  // equals LORA_OUTPUT_POWER_DBM. Must be set before begin() to take effect.
-  radio.setOutputPowerOffset(LORA_PA_OFFSET_DBM);
+  // Compensate for the external amplifier's gain. RadioLib's LoRaWAN stack always
+  // requests the band maximum (16 dBm for EU868), so this offset is also the safety
+  // margin that keeps the antenna under the EU868 14 dBm EIRP limit. Persisted and
+  // tunable via the serial 'paoff' command.
+  Settings s = settingsLoad();
+  radio.setOutputPowerOffset(s.paOffsetDb);
 
   ConfigLoRa_t cfg;
   cfg.frequency       = RADIOLIB_UNIT_MEGA(868);
@@ -119,6 +122,10 @@ bool loraJoin() {
 
   // beginOTAA clears the internal buffers and installs the keys (rev=0: nwkKey=nullptr).
   node.beginOTAA(k.joinEUI, k.devEUI, nullptr, k.appKey);
+
+  // Enforce the band duty cycle (EU868 = 1%) unless disabled via settings. The node
+  // is rebuilt on every wake, so this is re-applied after each join/restore.
+  node.setDutyCycle(s.dutyCycle);
 
   // Try to restore a persisted session so we do not have to re-join every wake.
   if (hasPersist && hasSession) {
@@ -176,6 +183,16 @@ void loraClearSession() {
   blobErase(activeNet, "persist");
   blobErase(activeNet, "session");
   loraJoin();
+}
+
+// Update the amplifier TX compensation at runtime; applies to the next uplink.
+void loraSetPaOffset(int8_t offset) {
+  radio.setOutputPowerOffset(offset);
+}
+
+// Enable/disable band duty-cycle enforcement at runtime.
+void loraSetDutyCycle(bool enable) {
+  node.setDutyCycle(enable);
 }
 
 void loraPowerDown() {

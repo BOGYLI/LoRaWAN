@@ -27,9 +27,13 @@
 #define LORA_AMP_POWER      7
 #define LORA_AMP_ENABLE     2
 #define LORA_TX_CTRL        46  // V4.2; set to 5 for a V4.3 board
-// Gain of the external amplifier (dB). RadioLib lowers the SX1262's own output by
-// this much so the combined power at the antenna matches LORA_OUTPUT_POWER_DBM.
-#define LORA_PA_OFFSET_DBM  19
+// External amplifier TX compensation (dB) subtracted from the SX1262's own output.
+// RadioLib's LoRaWAN stack always requests the EU868 band maximum (16 dBm) and
+// ignores cfg.power, while the Heltec V4 amplifier adds roughly 19 dB of gain.
+// Uncompensated that would put ~16 dBm at the antenna - over the EU868 14 dBm
+// EIRP limit. An offset of 23 dB brings the antenna to ~12 dBm (safe margin).
+// Tune with the serial 'paoff' command once you can measure actual output.
+#define LORA_PA_OFFSET_DBM  23
 
 // SSD1306 OLED (I2C)
 #define OLED_SDA 17
@@ -49,7 +53,8 @@ const float BATTERY_DIVIDER_FACTOR = 4.90;
 // EU868 band, subband 0 (single-channel plan for EU868)
 const uint8_t LORAWAN_SUBBAND = 0;
 const uint8_t LORAWAN_FPORT = 1;
-// Heltec V4 SX1262 max output power (dBm)
+// Nominal output power handed to radio.begin(). The LoRaWAN stack overrides it
+// per uplink with the band maximum, so real TX power is set by LORA_PA_OFFSET_DBM.
 const int8_t LORA_OUTPUT_POWER_DBM = 14;
 
 // Seconds between uplinks when deep-sleeping (old sketch used 300 s)
@@ -57,10 +62,21 @@ const uint32_t DEFAULT_INTERVAL_S = 300;
 // Seconds the device stays awake after boot to accept serial commands
 const uint32_t DEFAULT_WINDOW_S = 60;
 
+// OLED behaviour in battery (non-dev) mode.
+enum OledMode : uint8_t {
+  OLED_OFF    = 0,  // panel stays dark outside dev mode
+  OLED_UPLINK = 1,  // lights up only while an uplink is in flight
+};
+const uint8_t DEFAULT_OLED_MODE  = OLED_OFF;
+const bool    DEFAULT_DUTY_CYCLE = true;  // enforce the EU868 1% duty cycle
+
 // Serial command validation bounds
 const uint32_t MIN_INTERVAL_S = 10;
 const uint32_t MAX_INTERVAL_S = 86400;
 const uint32_t MAX_WINDOW_S = 3600;
+// Amplifier TX offset bounds (SX1262 output = 16 dBm request - offset, floor -9 dBm).
+const int8_t MIN_PA_OFFSET_DBM = 0;
+const int8_t MAX_PA_OFFSET_DBM = 25;
 
 // ---------- Uplink payload layout ----------
 // 6 bytes, big-endian, fPort 1:

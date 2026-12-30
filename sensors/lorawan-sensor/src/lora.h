@@ -25,6 +25,12 @@ bool loraSetNetwork(NetworkId net);
 // Erase the persisted session + persistence buffers and re-join.
 void loraClearSession();
 
+// Update the amplifier TX compensation (dB) at runtime; applies to the next uplink.
+void loraSetPaOffset(int8_t offset);
+
+// Enable/disable band duty-cycle enforcement at runtime.
+void loraSetDutyCycle(bool enable);
+
 // Put the radio to sleep (call before deep sleep).
 void loraPowerDown();
 

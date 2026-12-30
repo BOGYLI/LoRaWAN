@@ -6,3 +6,6 @@
 
 # Local OLED animation preview (not firmware)
 oled-boot-preview.html
+
+# TTN live-data debug dump (not firmware)
+hybrid-temp-humidity_live_data_*.json

@@ -22,6 +22,9 @@ static void printHelp() {
   Serial.println(F("  sleep                           deep sleep for the interval now"));
   Serial.println(F("  interval <seconds>              uplink interval (10..86400)"));
   Serial.println(F("  window <seconds>                boot config window (0..3600)"));
+  Serial.println(F("  paoff <dB>                      amplifier TX offset (0..25); higher = lower antenna power"));
+  Serial.println(F("  duty <on|off>                   enforce the EU868 1% duty cycle"));
+  Serial.println(F("  oled <off|uplink>               battery-mode OLED: dark / light only on uplink"));
   Serial.println(F("  net <ttn|cs>                    switch active network + join"));
   Serial.println(F("  oaa <net> <joinEUI> <devEUI> <appKey>"));
   Serial.println(F("      joinEUI/devEUI = 16 hex chars, appKey = 32 hex chars"));
@@ -41,6 +44,9 @@ static void printStatus() {
   Serial.printf("devMode   : %s\n", s.devMode ? "on" : "off");
   Serial.printf("interval  : %u s\n", (unsigned)s.intervalS);
   Serial.printf("window    : %u s\n", (unsigned)s.windowS);
+  Serial.printf("paoff     : %d dB\n", (int)s.paOffsetDb);
+  Serial.printf("duty      : %s\n", s.dutyCycle ? "on" : "off");
+  Serial.printf("oled      : %s\n", (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
   Serial.printf("battery   : %u mV (%d%%)\n", (unsigned)batMv, batPct);
   Serial.println(F("---------------"));
 }
@@ -102,6 +108,51 @@ static void cmdWindow() {
   s.windowS = (uint32_t)v;
   settingsSave(s);
   Serial.printf("window = %u s\n", (unsigned)s.windowS);
+}
+
+static void cmdPaoff() {
+  char* arg = strtok(nullptr, " ");
+  if (!arg) { Serial.println(F("usage: paoff <dB>")); return; }
+  long v = strtol(arg, nullptr, 10);
+  if (v < MIN_PA_OFFSET_DBM || v > MAX_PA_OFFSET_DBM) {
+    Serial.printf("paoff must be %d..%d dB\n", (int)MIN_PA_OFFSET_DBM, (int)MAX_PA_OFFSET_DBM);
+    return;
+  }
+  Settings s = settingsLoad();
+  s.paOffsetDb = (int8_t)v;
+  settingsSave(s);
+  loraSetPaOffset(s.paOffsetDb); // apply to the radio immediately
+  Serial.printf("paoff = %d dB\n", (int)s.paOffsetDb);
+}
+
+static void cmdDuty() {
+  char* arg = strtok(nullptr, " ");
+  Settings s = settingsLoad();
+  if (!arg) {
+    Serial.printf("duty cycle = %s (usage: duty <on|off>)\n", s.dutyCycle ? "on" : "off");
+    return;
+  }
+  if (strcasecmp(arg, "on") == 0)       s.dutyCycle = true;
+  else if (strcasecmp(arg, "off") == 0) s.dutyCycle = false;
+  else { Serial.println(F("usage: duty <on|off>")); return; }
+  settingsSave(s);
+  loraSetDutyCycle(s.dutyCycle); // apply to the node immediately
+  Serial.printf("duty cycle = %s\n", s.dutyCycle ? "on" : "off");
+}
+
+static void cmdOled() {
+  char* arg = strtok(nullptr, " ");
+  Settings s = settingsLoad();
+  if (!arg) {
+    Serial.printf("oled = %s (usage: oled <off|uplink>)\n",
+                  (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
+    return;
+  }
+  if (strcasecmp(arg, "off") == 0)         s.oledMode = OLED_OFF;
+  else if (strcasecmp(arg, "uplink") == 0) s.oledMode = OLED_UPLINK;
+  else { Serial.println(F("usage: oled <off|uplink>")); return; }
+  settingsSave(s);
+  Serial.printf("oled = %s\n", (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
 }
 
 static void cmdNet() {
@@ -186,6 +237,9 @@ static void handleCommand(char* line) {
   if (strcasecmp(cmd, "dev") == 0)      { cmdDev(); return; }
   if (strcasecmp(cmd, "interval") == 0) { cmdInterval(); return; }
   if (strcasecmp(cmd, "window") == 0)   { cmdWindow(); return; }
+  if (strcasecmp(cmd, "paoff") == 0)    { cmdPaoff(); return; }
+  if (strcasecmp(cmd, "duty") == 0)     { cmdDuty(); return; }
+  if (strcasecmp(cmd, "oled") == 0)     { cmdOled(); return; }
   if (strcasecmp(cmd, "net") == 0)      { cmdNet(); return; }
   if (strcasecmp(cmd, "oaa") == 0)      { cmdOaa(); return; }
   if (strcasecmp(cmd, "keys") == 0)     { cmdKeys(); return; }

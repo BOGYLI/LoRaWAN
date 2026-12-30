@@ -15,6 +15,9 @@ struct Settings {
   uint32_t intervalS;     // uplink interval in seconds
   uint32_t windowS;       // seconds to stay awake after boot for serial config
   bool     devMode;       // true = stay awake (dev), false = deep-sleep cycle
+  int8_t   paOffsetDb;    // amplifier TX compensation (higher = lower antenna power)
+  bool     dutyCycle;     // enforce the band duty cycle (EU868 = 1%)
+  uint8_t  oledMode;      // OledMode: battery-mode OLED behaviour
 };
 
 // OTAA credentials for one network. EUIs are passed to RadioLib as uint64_t

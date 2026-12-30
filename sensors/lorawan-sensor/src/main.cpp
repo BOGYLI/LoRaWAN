@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_sleep.h>
+#include <driver/gpio.h>  // gpio_hold_en / gpio_deep_sleep_hold_en (deep-sleep pin hold)
 #include "config.h"
 #include "storage.h"
 #include "sensors.h"
@@ -15,6 +16,13 @@ static Settings settings;
 static uint32_t lastSendMs   = 0;
 static bool     firstSendDone = false;
 
+// Whether the OLED draws anything this boot: always in dev mode, or in battery
+// mode when the user picked the "uplink" OLED behaviour. In OLED_OFF battery mode
+// the panel is brought up blank and left dark.
+static bool oledUsed() {
+  return settings.devMode || settings.oledMode == OLED_UPLINK;
+}
+
 // Measure sensors, build the 6-byte uplink, send it, update the display.
 void appSendCycle() {
   int16_t  tempT = 0;
@@ -29,7 +37,7 @@ void appSendCycle() {
 
   if (!dhtOk) {
     Serial.println("[app] DHT read failed - skipping uplink");
-    displayShow("LoRaWAN sensor", "DHT22 ERROR", "check sensor", "");
+    if (oledUsed()) displayShow("LoRaWAN sensor", "DHT22 ERROR", "check sensor", "");
     return;
   }
 
@@ -39,7 +47,7 @@ void appSendCycle() {
     Serial.println("[app] not joined - attempting OTAA join");
     if (!loraJoin()) {
       Serial.println("[app] not joined - enter keys via 'oaa' (type 'help')");
-      displayShow("LoRaWAN sensor", "NOT JOINED", "enter keys:", "serial 'oaa'");
+      if (oledUsed()) displayShow("LoRaWAN sensor", "NOT JOINED", "enter keys:", "serial 'oaa'");
       return;
     }
   }
@@ -68,20 +76,39 @@ void appSendCycle() {
     Serial.printf("[app] send failed: %d\n", (int)st);
   }
 
-  char l2[24], l3[24];
-  snprintf(l2, sizeof(l2), "T %.1fC H %.1f%%", tempT / 10.0, humT / 10.0);
-  snprintf(l3, sizeof(l3), "Bat %umV %d%%", (unsigned)batMv, batPct);
-  displayShow("LoRaWAN sensor", l2, l3,
-              st == 0 ? "uplink sent" : (st > 0 ? "sent + dl" : "send error"));
+  if (oledUsed()) {
+    char l2[24], l3[24];
+    snprintf(l2, sizeof(l2), "T %.1fC H %.1f%%", tempT / 10.0, humT / 10.0);
+    snprintf(l3, sizeof(l3), "Bat %umV %d%%", (unsigned)batMv, batPct);
+    displayShow("LoRaWAN sensor", l2, l3,
+                st == 0 ? "uplink sent" : (st > 0 ? "sent + dl" : "send error"));
+  }
 }
 
 // Power down peripherals and enter deep sleep for the configured interval.
 void appGoToSleep() {
   Serial.printf("[app] deep sleep for %u s\n", (unsigned)settings.intervalS);
-  displayOff();
+  displayOff();                        // blank the panel + SSD1306 power-save
   digitalWrite(BATTERY_CTRL_PIN, LOW); // battery divider off
   loraPowerDown();                     // radio.sleep()
-  vextOff();                           // OLED + DHT rail off
+
+  // External amplifier off before sleep.
+  digitalWrite(LORA_AMP_POWER, LOW);
+  digitalWrite(LORA_AMP_ENABLE, LOW);
+
+  // Cut the Vext rail (OLED + DHT) and HOLD the pins through deep sleep. On
+  // ESP32-S3 a digital GPIO reverts to its default (floating) state during deep
+  // sleep, and the Vext circuit then powers back up - which is why the OLED used
+  // to stay lit while "asleep". gpio_hold_en latches the pad and
+  // gpio_deep_sleep_hold_en keeps that latch alive across deep sleep, so Vext
+  // stays HIGH (off) and the amplifier stays off until the next boot. The timer
+  // wake resets the chip, which clears the holds; setup() also releases them.
+  vextOff();
+  gpio_hold_en((gpio_num_t)VEXT_PIN);
+  gpio_hold_en((gpio_num_t)LORA_AMP_POWER);
+  gpio_hold_en((gpio_num_t)LORA_AMP_ENABLE);
+  gpio_deep_sleep_hold_en();
+
   Serial.flush();
   delay(100);
   esp_sleep_enable_timer_wakeup((uint64_t)settings.intervalS * 1000000ULL);
@@ -106,21 +133,20 @@ void setup() {
     settings.devMode = true; // runtime override (not persisted)
   }
 
+  // Release the deep-sleep pin holds set by appGoToSleep() so Vext can come back
+  // on and the amplifier control lines can be driven again. (The timer wake also
+  // resets the chip, which clears the holds; these calls are defensive.)
+  gpio_deep_sleep_hold_dis();
+  gpio_hold_dis((gpio_num_t)VEXT_PIN);
+  gpio_hold_dis((gpio_num_t)LORA_AMP_POWER);
+  gpio_hold_dis((gpio_num_t)LORA_AMP_ENABLE);
+
   vextOn();
   sensorsInit();
-  displayInit();
-
-  // Fancy boot animation on dev-mode boots; skipped on battery wakes to save power.
-  if (settings.devMode) {
-    displayBootAnimation();
-  } else {
-    displayShow("LoRaWAN sensor", "booting...", "", "");
-  }
 
   bool radioReady = loraInit();
   if (!radioReady) {
     Serial.println("[main] radio init failed");
-    displayShow("LoRaWAN sensor", "RADIO INIT FAIL", "", "");
     settings.devMode = true; // stay awake for diagnosis
   }
 
@@ -130,15 +156,22 @@ void setup() {
     settings.devMode = true; // stay awake to allow configuration
   }
 
-  Serial.printf("[main] boot #%d net=%s joined=%s devMode=%s\n",
-                bootCounter, networkName(loraActiveNetwork()),
-                joined ? "yes" : "no", settings.devMode ? "on" : "off");
+  // Bring the panel up blank so it is guaranteed dark, then draw only when the
+  // mode allows it. Dev mode shows the boot animation + status; OLED_UPLINK stays
+  // dark until an uplink (drawn in appSendCycle); OLED_OFF stays dark all cycle.
+  displayInit();
+  if (settings.devMode) {
+    displayBootAnimation();
+    char l1[24], l2[24];
+    snprintf(l1, sizeof(l1), "Net: %s", networkName(loraActiveNetwork()));
+    snprintf(l2, sizeof(l2), "Joined: %s", joined ? "yes" : "no");
+    displayShow("LoRaWAN sensor", l1, l2, "dev mode");
+  }
 
-  char l1[24], l2[24];
-  snprintf(l1, sizeof(l1), "Net: %s", networkName(loraActiveNetwork()));
-  snprintf(l2, sizeof(l2), "Joined: %s", joined ? "yes" : "no");
-  displayShow("LoRaWAN sensor", l1, l2,
-              settings.devMode ? "dev mode" : "sleep mode");
+  Serial.printf("[main] boot #%d net=%s joined=%s devMode=%s oled=%s\n",
+                bootCounter, networkName(loraActiveNetwork()),
+                joined ? "yes" : "no", settings.devMode ? "on" : "off",
+                settings.oledMode == OLED_UPLINK ? "uplink" : "off");
 
   lastSendMs    = millis();
   firstSendDone = false;
