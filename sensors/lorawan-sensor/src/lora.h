@@ -10,10 +10,10 @@ bool loraInit();
 // Returns true when the node is activated (joined).
 bool loraJoin();
 
-// Send a binary uplink on fPort 1. Returns:
-//   0  = sent, no downlink
-//  >0  = sent, downlink received (value = downlink bytes)
-//  <0  = error (e.g. RADIOLIB_ERR_NETWORK_NOT_JOINED)
+// Send a binary uplink on fPort 1. Returns RadioLib's sendReceive status:
+//   0    = sent, no downlink received
+//   1/2  = sent, downlink received on RX1 / RX2 (value is the window, not bytes)
+//   <0   = error (e.g. RADIOLIB_ERR_NETWORK_NOT_JOINED)
 int16_t loraSend(const uint8_t* payload, size_t len);
 
 // True when the node currently holds a valid LoRaWAN session.

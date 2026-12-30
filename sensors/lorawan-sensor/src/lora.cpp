@@ -4,13 +4,30 @@
 #include <SPI.h>
 #include <string.h>
 
+// TTN's join server rejects a JoinRequest whose DevNonce is not greater than the
+// last one it recorded for the device (LoRaWAN 1.0.x replay protection). After a
+// session clear, beginOTAA() resets the nonce to 0, so the fresh join would send
+// DevNonce=0000 and be rejected -> -1116 (NO_JOIN_ACCEPT). devNonce is protected
+// inside RadioLib, so a thin subclass exposes seeding.
+class LoRaWANNodeSeeded : public LoRaWANNode {
+public:
+  using LoRaWANNode::LoRaWANNode;
+  // Assign a random DevNonce (1..0xFFFF) if none is set; return the value in use.
+  uint16_t seedDevNonce() {
+    if (devNonce == 0) {
+      devNonce = (uint16_t)random(1, 0x10000);
+    }
+    return devNonce;
+  }
+};
+
 // --- Radio objects ---------------------------------------------------------
 // Use the Module(cs, irq, rst, gpio, SPIClass&) constructor so the HAL keeps
 // initInterface=false; we begin SPI ourselves with the Heltec V4 pins below.
 // (The default 4-arg constructor would reset SPI to default pins in spiBegin.)
-static Module     loraModule(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY, SPI);
-static SX1262     radio(&loraModule);
-static LoRaWANNode node(&radio, &EU868, LORAWAN_SUBBAND);
+static Module            loraModule(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY, SPI);
+static SX1262            radio(&loraModule);
+static LoRaWANNodeSeeded node(&radio, &EU868, LORAWAN_SUBBAND);
 
 // RAM mirrors of the RadioLib persistence / session buffers. The store/restore
 // callbacks move data between these and the node's internal buffers; NVS blob
@@ -106,17 +123,24 @@ bool loraJoin() {
   // Try to restore a persisted session so we do not have to re-join every wake.
   if (hasPersist && hasSession) {
     node.loadBuffers();
+    // loadBuffers() leaves the session PENDING; activateOTAA() promotes it to
+    // ACTIVE and returns SESSION_RESTORED (-1117). That is a successful restore,
+    // not an error. The old code checked isActivated() before activating and
+    // only accepted NEW_SESSION, so a valid restore was reported as failure.
+    int16_t rst = node.activateOTAA();
     if (node.isActivated()) {
       Serial.println("[lora] session restored from NVS");
       return true;
     }
-    Serial.println("[lora] persisted session invalid, re-joining");
+    Serial.printf("[lora] session restore failed (%d), re-joining\n", (int)rst);
   }
 
   // Fresh OTAA join. On success RadioLib saves both buffers via the store
   // callbacks, so persistBuf/sessionBuf hold the new session state.
+  uint16_t nonce = node.seedDevNonce();
+  Serial.printf("[lora] fresh OTAA join (DevNonce=%u)\n", (unsigned)nonce);
   int16_t st = node.activateOTAA();
-  if (st == RADIOLIB_LORAWAN_NEW_SESSION) {
+  if (node.isActivated()) {
     Serial.println("[lora] joined via OTAA");
     blobSave(activeNet, "persist", persistBuf, sizeof(persistBuf));
     blobSave(activeNet, "session", sessionBuf, sizeof(sessionBuf));

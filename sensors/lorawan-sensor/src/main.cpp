@@ -14,7 +14,6 @@ RTC_DATA_ATTR int bootCounter = 0;
 static Settings settings;
 static uint32_t lastSendMs   = 0;
 static bool     firstSendDone = false;
-static bool     joined        = false;
 
 // Measure sensors, build the 6-byte uplink, send it, update the display.
 void appSendCycle() {
@@ -34,14 +33,15 @@ void appSendCycle() {
     return;
   }
 
-  if (!joined) {
+  // loraIsJoined() is the authoritative node state: serial commands (net/oaa/clear)
+  // can join or clear the session without this module seeing it.
+  if (!loraIsJoined()) {
     Serial.println("[app] not joined - attempting OTAA join");
-    joined = loraJoin();
-  }
-  if (!joined) {
-    Serial.println("[app] not joined - enter keys via 'oaa' (type 'help')");
-    displayShow("LoRaWAN sensor", "NOT JOINED", "enter keys:", "serial 'oaa'");
-    return;
+    if (!loraJoin()) {
+      Serial.println("[app] not joined - enter keys via 'oaa' (type 'help')");
+      displayShow("LoRaWAN sensor", "NOT JOINED", "enter keys:", "serial 'oaa'");
+      return;
+    }
   }
 
   // 6-byte big-endian payload (fPort 1):
@@ -60,10 +60,12 @@ void appSendCycle() {
   if (st == 0) {
     Serial.println("[app] uplink sent (no downlink)");
   } else if (st > 0) {
-    Serial.printf("[app] uplink sent, %d-byte downlink\n", (int)st);
+    // RadioLib's sendReceive returns the RX window number, not a byte count:
+    // 1 = RX1, 2 = RX2. Report which window the downlink arrived on.
+    Serial.printf("[app] uplink sent, downlink received (%s)\n",
+                  st == 1 ? "RX1" : (st == 2 ? "RX2" : "Rx window"));
   } else {
     Serial.printf("[app] send failed: %d\n", (int)st);
-    joined = false; // force a re-join on the next cycle
   }
 
   char l2[24], l3[24];
@@ -122,7 +124,7 @@ void setup() {
     settings.devMode = true; // stay awake for diagnosis
   }
 
-  joined = radioReady && loraJoin();
+  bool joined = radioReady && loraJoin();
   if (!joined) {
     Serial.println("[main] not joined - configure via serial ('help')");
     settings.devMode = true; // stay awake to allow configuration
