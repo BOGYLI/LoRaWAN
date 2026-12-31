@@ -13,8 +13,18 @@ void appSendCycle();
 void appGoToSleep();
 
 // Refresh the runtime settings from NVS so serial/portal changes (interval,
-// window, mode, oled) apply to the running session instead of the next boot.
+// window, mode, profile features) apply to the running session instead of the
+// next boot.
 void appReloadSettings();
+
+// Redraw the OLED status screen from current settings + stats, so portal/serial
+// changes are visible on the panel immediately. No-op unless the active profile
+// keeps the panel always-on.
+void appRefreshDisplay();
+
+// Ask main.cpp to deep sleep shortly (used by the portal after a mode change to
+// a sleep profile, so the HTTP response is delivered before the AP is cut).
+void appRequestSleep();
 
 // Snapshot of runtime statistics, shared by the serial console and the web portal.
 struct AppStats {

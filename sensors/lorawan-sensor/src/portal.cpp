@@ -51,8 +51,9 @@ static const char* resultText(const AppStats& st) {
 }
 
 static String buildPage() {
-  AppStats st = appGetStats();
-  Settings s  = settingsLoad();
+  AppStats   st = appGetStats();
+  Settings   s  = settingsLoad();
+  ProfileCfg pc = profileLoad(s.mode);
 
   String p;
   p.reserve(4500);
@@ -82,6 +83,16 @@ static String buildPage() {
   p += ".note{border-radius:8px;padding:10px;margin-bottom:14px;font-size:14px;}";
   p += ".note.ok{background:#14532d;border:1px solid #166534;}";
   p += ".note.err{background:#7f1d1d;border:1px solid #991b1b;}";
+  p += ".frames{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:12px;margin-bottom:16px;}";
+  p += ".frame{font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 6px;border-radius:6px;margin-top:4px;background:#0f172a;display:flex;gap:8px;align-items:center;flex-wrap:wrap;}";
+  p += ".frame .dir{font-weight:700;min-width:26px;}";
+  p += ".frame.tx .dir{color:#22c55e;}.frame.rx .dir{color:#38bdf8;}";
+  p += ".frame .hex{color:#e2e8f0;word-break:break-all;flex:1;}";
+  p += ".frame .meta{color:#94a3b8;font-size:11px;}";
+  p += "table{width:100%;border-collapse:collapse;}";
+  p += "th,td{padding:6px;text-align:left;font-size:13px;border-bottom:1px solid #334155;}";
+  p += "th{color:#94a3b8;font-size:11px;text-transform:uppercase;letter-spacing:.05em;}";
+  p += "td select{margin:0;}";
   p += "</style></head><body>";
 
   // Header: network + joined indicator.
@@ -105,6 +116,7 @@ static String buildPage() {
     if (note == "saved")        p += "Settings saved.";
     else if (note == "joined")  p += "Settings saved and network re-joined.";
     else if (note == "sent")    p += "Uplink sent.";
+    else if (note == "sleeping") p += "Settings saved. The device is going to deep sleep.";
     else if (note == "keyerr")  p += "OTAA keys rejected: joinEUI/devEUI must be 16 hex chars, appKey 32 hex chars.";
     else if (note == "badargs") p += "Some values were out of range and were not applied.";
     else                        p += note;
@@ -123,6 +135,16 @@ static String buildPage() {
   addStat(p, "Uptime", String(st.uptimeMs / 1000) + " s");
   addStat(p, "Free heap", String(st.freeHeap / 1024) + " KB");
   addStat(p, "Joined", st.joined ? "yes" : "no");
+  p += "</div>";
+
+  // Live LoRa frame monitor (gated by the active profile's 'monitor' toggle).
+  p += "<div class='frames'><h2>Live LoRa frames</h2>";
+  if (pc.monitor) {
+    p += "<p class='hint'>Raw uplink (TX) and downlink (RX) payloads, newest first. Refreshes every 2 s.</p>";
+    p += "<div id='frameList'><div class='hint'>Loading...</div></div>";
+  } else {
+    p += "<p class='hint'>Frame monitoring is off for the active profile - enable it under Profile features below.</p>";
+  }
   p += "</div>";
 
   // Settings form.
@@ -164,12 +186,6 @@ static String buildPage() {
   p += "</select>";
   p += "</div></div>";
 
-  p += "<label>OLED in power-save mode</label>";
-  p += "<select name='oled'>";
-  p += "<option value='off'";    if (s.oledMode == OLED_OFF)    p += " selected"; p += ">Dark</option>";
-  p += "<option value='uplink'"; if (s.oledMode == OLED_UPLINK) p += " selected"; p += ">Light on uplink</option>";
-  p += "</select>";
-
   p += "<label>OTAA keys (leave blank to keep current)</label>";
   p += "<div class='row'><div>";
   p += "<input type='text' name='joinEUI' placeholder='JoinEUI (16 hex)' maxlength='16' spellcheck='false'>";
@@ -181,10 +197,67 @@ static String buildPage() {
   p += "<button type='submit'>Save settings</button>";
   p += "</form>";
 
+  // Per-profile feature configuration (OLED / portal / sleep / monitor).
+  p += "<form method='POST' action='/profsave'>";
+  p += "<h2>Profile features</h2>";
+  p += "<p class='hint'>Feature toggles per profile. The active profile applies immediately; others take effect when selected.</p>";
+  p += "<table>";
+  p += "<tr><th>Profile</th><th>OLED</th><th>Portal</th><th>Sleep cycle</th><th>Frame monitor</th></tr>";
+  const uint8_t profModes[3] = { MODE_DEV, MODE_DEMO, MODE_POWER };
+  const char*   profNames[3] = { "dev", "demo", "power" };
+  const char*   profLabels[3] = { "Dev (exhaustive)", "Demo (portal)", "Power (deep sleep)" };
+  for (int i = 0; i < 3; i++) {
+    ProfileCfg c = profileLoad(profModes[i]);
+    p += "<tr><td>"; p += profLabels[i]; p += "</td>";
+    p += "<td><select name='"; p += profNames[i]; p += "_oled'>";
+    p += "<option value='off'";    if (c.oledMode == OLED_OFF)    p += " selected"; p += ">off</option>";
+    p += "<option value='uplink'"; if (c.oledMode == OLED_UPLINK) p += " selected"; p += ">uplink</option>";
+    p += "<option value='always'"; if (c.oledMode == OLED_ALWAYS) p += " selected"; p += ">always</option>";
+    p += "</select></td>";
+    p += "<td><select name='"; p += profNames[i]; p += "_portal'>";
+    p += "<option value='on'";  if (c.portal)     p += " selected"; p += ">on</option>";
+    p += "<option value='off'"; if (!c.portal)    p += " selected"; p += ">off</option>";
+    p += "</select></td>";
+    p += "<td><select name='"; p += profNames[i]; p += "_sleep'>";
+    p += "<option value='on'";  if (c.sleepCycle) p += " selected"; p += ">on</option>";
+    p += "<option value='off'"; if (!c.sleepCycle) p += " selected"; p += ">off</option>";
+    p += "</select></td>";
+    p += "<td><select name='"; p += profNames[i]; p += "_monitor'>";
+    p += "<option value='on'";  if (c.monitor)    p += " selected"; p += ">on</option>";
+    p += "<option value='off'"; if (!c.monitor)   p += " selected"; p += ">off</option>";
+    p += "</select></td></tr>";
+  }
+  p += "</table>";
+  p += "<button type='submit'>Save profiles</button>";
+  p += "</form>";
+
   // Quick actions.
   p += "<form method='POST' action='/send' style='display:inline-block;margin-right:10px'>";
   p += "<button type='submit'>Send uplink now</button>";
   p += "</form>";
+
+  // Deep-sleep confirmation + live frame polling.
+  p += "<script>";
+  p += "var curMode='"; p += modeName(s.mode); p += "';";
+  p += "var monOn=";    p += pc.monitor ? "true" : "false"; p += ";";
+  p += "var saveForm=document.querySelector(\"form[action='/save']\");";
+  p += "if(saveForm){saveForm.addEventListener('submit',function(e){";
+  p += "  var m=saveForm.querySelector(\"select[name='mode']\").value;";
+  p += "  if(m==='power'&&m!==curMode&&!confirm('Power-save mode will deep sleep and cut the WiFi. The portal will stop responding. Continue?')){e.preventDefault();}";
+  p += "});}";
+  p += "function pollFrames(){if(!monOn)return;";
+  p += "  fetch('/frames').then(function(r){return r.json();}).then(function(d){";
+  p += "    var el=document.getElementById('frameList');if(!el)return;";
+  p += "    var fs=d.frames||[];var html='';";
+  p += "    if(!fs.length){html='<div class=\"hint\">No frames logged yet.</div>';}";
+  p += "    else{for(var i=fs.length-1;i>=0;i--){var f=fs[i];";
+  p += "      var dir=(f.dir==='tx')?'TX':'RX';var cls=(f.dir==='tx')?'tx':'rx';";
+  p += "      html+='<div class=\"frame '+cls+'\"><span class=\"dir\">'+dir+'</span>'";
+  p += "        +'<span class=\"hex\">'+f.data+'</span>'";
+  p += "        +'<span class=\"meta\">'+f.len+'B'+((f.res>0)?(' RX'+f.res):'')+'</span></div>';}}";
+  p += "    el.innerHTML=html;}).catch(function(){});}";
+  p += "pollFrames();setInterval(pollFrames,2000);";
+  p += "</script>";
 
   p += "</body></html>";
   return p;
@@ -216,15 +289,46 @@ static void handleStatus() {
   server.send(200, "application/json", j);
 }
 
+// Live LoRa frame log as JSON, for the portal's monitor (gated by profile.monitor).
+static void handleFrames() {
+  Settings s = settingsLoad();
+  ProfileCfg pc = profileLoad(s.mode);
+  String j;
+  j += "{\"monitor\":"; j += pc.monitor ? "true" : "false";
+  j += ",\"frames\":[";
+  size_t n = loraFrameCount();
+  for (size_t i = 0; i < n; i++) {
+    FrameInfo f;
+    if (!loraFrameGet(i, f)) continue;
+    if (i) j += ",";
+    j += "{\"ts\":"; j += f.ts;
+    j += ",\"dir\":\""; j += f.downlink ? "rx" : "tx";
+    j += "\",\"len\":"; j += f.len;
+    j += ",\"res\":";  j += f.result;
+    j += ",\"data\":\"";
+    for (uint8_t k = 0; k < f.len; k++) {
+      char hex[3];
+      snprintf(hex, sizeof(hex), "%02X", f.data[k]);
+      j += hex;
+    }
+    j += "\"}";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+}
+
 static void handleSave() {
   Settings s = settingsLoad();
   bool anyBad = false;
   bool netChanged = false;
   bool keysUpdated = false;
+  bool modeChanged = false;
 
   if (server.hasArg("mode")) {
     uint8_t m;
-    if (modeFromName(server.arg("mode").c_str(), m)) s.mode = m; else anyBad = true;
+    if (modeFromName(server.arg("mode").c_str(), m)) {
+      if (m != s.mode) { s.mode = m; modeChanged = true; }
+    } else anyBad = true;
   }
   if (server.hasArg("network")) {
     NetworkId n;
@@ -253,10 +357,6 @@ static void handleSave() {
     s.dutyCycle = (server.arg("duty") == "on");
     loraSetDutyCycle(s.dutyCycle);
   }
-  if (server.hasArg("oled")) {
-    s.oledMode = (server.arg("oled") == "uplink") ? OLED_UPLINK : OLED_OFF;
-  }
-
   // Optional OTAA key update (only when all three fields are filled).
   String j = server.arg("joinEUI");
   String d = server.arg("devEUI");
@@ -276,10 +376,18 @@ static void handleSave() {
   }
 
   settingsSave(s);
-  appReloadSettings(); // apply interval/window/mode/oled to the running session
+  appReloadSettings(); // apply interval/window/mode/profile features to the running session
+
+  // If the newly selected profile deep sleeps, defer the sleep so this redirect
+  // reaches the browser before the AP is cut (otherwise the page just freezes).
+  ProfileCfg pc = profileLoad(s.mode);
+  bool goingToSleep = modeChanged && pc.sleepCycle;
 
   const char* note;
-  if (keysUpdated || netChanged) {
+  if (goingToSleep) {
+    note = "sleeping";
+    appRequestSleep();
+  } else if (keysUpdated || netChanged) {
     note = "joined";
     Serial.println("[portal] re-joining after settings change");
     loraJoin();
@@ -296,6 +404,43 @@ static void handleSave() {
 static void handleSend() {
   appSendCycle();
   server.sendHeader("Location", "/?note=sent");
+  server.send(303, "text/plain", "");
+}
+
+static bool parseOnOff(const String& v, bool& out) {
+  if (v == "on")  { out = true;  return true; }
+  if (v == "off") { out = false; return true; }
+  return false;
+}
+static bool parseOledMode(const String& v, uint8_t& out) {
+  if (v == "off")    { out = OLED_OFF;    return true; }
+  if (v == "uplink") { out = OLED_UPLINK; return true; }
+  if (v == "always") { out = OLED_ALWAYS; return true; }
+  return false;
+}
+
+// Save the four feature toggles for each profile (dev / demo / power).
+static void handleProfSave() {
+  const uint8_t modes[3] = { MODE_DEV, MODE_DEMO, MODE_POWER };
+  const char*   names[3] = { "dev", "demo", "power" };
+  bool anyBad = false;
+  for (int i = 0; i < 3; i++) {
+    ProfileCfg c = profileLoad(modes[i]);
+    bool changed = false;
+    uint8_t om;
+    bool b;
+    String key = String(names[i]) + "_oled";
+    if (server.hasArg(key) && parseOledMode(server.arg(key), om)) { c.oledMode = om; changed = true; }
+    key = String(names[i]) + "_portal";
+    if (server.hasArg(key) && parseOnOff(server.arg(key), b)) { c.portal = b; changed = true; }
+    key = String(names[i]) + "_sleep";
+    if (server.hasArg(key) && parseOnOff(server.arg(key), b)) { c.sleepCycle = b; changed = true; }
+    key = String(names[i]) + "_monitor";
+    if (server.hasArg(key) && parseOnOff(server.arg(key), b)) { c.monitor = b; changed = true; }
+    if (changed) profileSave(modes[i], c); else anyBad = true;
+  }
+  appReloadSettings(); // apply to the running session if the active profile changed
+  server.sendHeader("Location", anyBad ? "/?note=badargs" : "/?note=saved");
   server.send(303, "text/plain", "");
 }
 
@@ -316,7 +461,11 @@ bool portalInit() {
   snprintf(ssid, sizeof(ssid), "LoRaWAN-%06llX", (unsigned long long)(mac & 0xFFFFFF));
 
   WiFi.mode(WIFI_AP);
-  if (!WiFi.softAP(ssid)) {
+  // WPA2-protect the AP so only someone who knows the password (set over serial
+  // 'wifipass') can join and tamper with it. Captive-portal detection still works.
+  char apPass[64];
+  portalPassLoad(apPass, sizeof(apPass));
+  if (!WiFi.softAP(ssid, apPass)) {
     Serial.println("[portal] WiFi softAP failed");
     return false;
   }
@@ -330,12 +479,14 @@ bool portalInit() {
   server.on("/save", HTTP_POST, handleSave);
   server.on("/send", HTTP_POST, handleSend);
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/frames", HTTP_GET, handleFrames);
+  server.on("/profsave", HTTP_POST, handleProfSave);
   server.on("/favicon.ico", HTTP_GET, []() { server.send(204, "image/x-icon", ""); });
   server.onNotFound(handleNotFound);
 
   server.begin();
   portalOn = true;
-  Serial.printf("[portal] AP '%s' up at %s\n", ssid, WiFi.softAPIP().toString().c_str());
+  Serial.printf("[portal] AP '%s' up at %s (WPA2)\n", ssid, WiFi.softAPIP().toString().c_str());
   return true;
 }
 

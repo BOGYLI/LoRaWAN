@@ -62,12 +62,12 @@ const uint32_t DEFAULT_INTERVAL_S = 300;
 // Seconds the device stays awake after boot to accept serial commands
 const uint32_t DEFAULT_WINDOW_S = 60;
 
-// OLED behaviour in power-save mode.
+// OLED behaviour, configured per profile (see ProfileCfg below).
 enum OledMode : uint8_t {
   OLED_OFF    = 0,  // panel stays dark
   OLED_UPLINK = 1,  // lights up only while an uplink is in flight
+  OLED_ALWAYS = 2,  // panel stays on (status screen + send feedback)
 };
-const uint8_t DEFAULT_OLED_MODE  = OLED_OFF;
 const bool    DEFAULT_DUTY_CYCLE = true;  // enforce the EU868 1% duty cycle
 
 // Operation mode / profile. Chosen over serial ('mode') or the web portal.
@@ -77,6 +77,34 @@ enum DeviceMode : uint8_t {
   MODE_POWER = 2,  // power saving: deep sleep between uplinks, portal off, OLED per oledMode
 };
 const uint8_t DEFAULT_MODE = MODE_DEV;
+
+// ---------- Per-profile feature configuration ----------
+// Each profile independently configures four features: OLED behaviour, captive
+// portal, deep-sleep cycle and live frame monitoring. Defaults: dev = everything
+// on, demo = portal + monitoring (OLED off), power = sleep only. Tuned over the
+// web portal ("Profile features") or serial ('prof').
+struct ProfileCfg {
+  uint8_t oledMode;  // OledMode
+  bool    portal;    // bring up the captive portal AP
+  bool    sleepCycle;// deep sleep between uplinks
+  bool    monitor;   // log + expose live LoRa frames
+};
+// Built-in defaults (implemented in storage.cpp profileLoad()):
+//   dev   = OLED always-on, portal on,  sleep off, monitor on
+//   demo  = OLED off,       portal on,  sleep off, monitor on
+//   power = OLED off,       portal off, sleep on,  monitor off
+
+// ---------- Web portal WiFi ----------
+// The captive-portal AP is protected with WPA2 so only people who know the
+// password can join and tamper with it; captive-portal detection still works
+// (after joining, the DNS catch-all + redirect auto-open the config page).
+// Managed over serial ('wifipass'); WPA2 requires 8..63 characters.
+#define PORTAL_AP_PASS_DEFAULT "lora-sensor"
+const uint8_t PORTAL_PASS_MIN = 8;
+const uint8_t PORTAL_PASS_MAX = 63;
+// Grace period before a portal-requested deep sleep cuts the AP, so the pending
+// HTTP response reaches the browser first (otherwise the page just freezes).
+const uint32_t PORTAL_SLEEP_DELAY_MS = 1500;
 
 // Serial command validation bounds
 const uint32_t MIN_INTERVAL_S = 10;

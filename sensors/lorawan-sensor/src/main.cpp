@@ -16,10 +16,13 @@ RTC_DATA_ATTR int bootCounter = 0;
 // Uplinks sent within the current power-on session (RTC, survives deep sleep).
 RTC_DATA_ATTR uint32_t bootUplinks = 0;
 
-static Settings settings;
-static uint32_t lastSendMs    = 0;
-static bool     firstSendDone = false;
-static bool     coldBoot      = false;  // true on power-on / USB / reset (not a timer wake)
+static Settings   settings;
+static ProfileCfg profile;               // active profile's feature configuration
+static uint32_t   lastSendMs     = 0;
+static bool       firstSendDone  = false;
+static bool       coldBoot       = false; // true on power-on / USB / reset (not a timer wake)
+static bool       pendingSleep   = false; // portal asked to deep sleep (deferred for the HTTP response)
+static uint32_t   pendingSleepMs = 0;
 
 // Lifetime statistics, refreshed from NVS at boot and updated on each uplink.
 static uint32_t totalUplinks = 0;
@@ -30,23 +33,41 @@ static uint16_t lastHumT     = 0;
 static uint16_t lastBatMv    = 0;
 static int      lastBatPct   = 0;
 
-// Whether the OLED draws anything this boot:
-//   DEV   -> always on (boot animation + status + send feedback)
-//   DEMO  -> off (portal is the interface)
-//   POWER -> follows the oledMode setting (dark, or light only on uplink)
+// Whether the active profile uses the OLED at all (OLED_ALWAYS or OLED_UPLINK).
+// OLED_OFF keeps the panel dark. The uplink-only vs always-on timing is handled
+// separately in setup(), appSendCycle() and appRefreshDisplay().
 static bool oledUsed() {
-  switch (settings.mode) {
-    case MODE_DEV:  return true;
-    case MODE_DEMO: return false;
-    default:        return settings.oledMode == OLED_UPLINK;
-  }
+  return profile.oledMode != OLED_OFF;
 }
 
 // Refresh the runtime settings from NVS (called after serial/portal changes so
-// interval/window/mode/oled apply to the running session, not just the next boot).
+// interval/window/mode/profile features apply to the running session, not just
+// the next boot).
 void appReloadSettings() {
   settings = settingsLoad();
   if (settings.mode > MODE_POWER) settings.mode = DEFAULT_MODE;
+  profile  = profileLoad(settings.mode);
+  loraSetFrameLog(profile.monitor);
+  appRefreshDisplay();
+  // Bring the portal up if the active profile wants it and it isn't running yet
+  // (e.g. switched from power to dev over serial). It is never torn down here;
+  // appGoToSleep() stops it before deep sleep.
+  if (profile.portal && !portalActive()) portalInit();
+}
+
+// Redraw the OLED status screen so portal/serial changes are visible immediately.
+// Only the always-on profile refreshes here; uplink-only stays dark until the
+// next uplink and off stays dark.
+void appRefreshDisplay() {
+  if (profile.oledMode != OLED_ALWAYS) return;
+  displayShowStatus(appGetStats());
+}
+
+// Request a deep sleep from the portal. The sleep is deferred so the pending
+// HTTP response reaches the browser before the AP is cut (loop() acts on it).
+void appRequestSleep() {
+  pendingSleep   = true;
+  pendingSleepMs = millis();
 }
 
 AppStats appGetStats() {
@@ -183,6 +204,8 @@ void setup() {
   storageInit();
   settings = settingsLoad();
   if (settings.mode > MODE_POWER) settings.mode = DEFAULT_MODE;
+  profile  = profileLoad(settings.mode);
+  loraSetFrameLog(profile.monitor);
 
   // Guard against uninitialized RTC data on a cold boot.
   if (bootCounter < 0 || bootCounter > 100000) bootCounter = 0;
@@ -217,17 +240,18 @@ void setup() {
     Serial.println("[main] not joined - configure via serial ('help') or the web portal");
   }
 
-  // Bring up the captive portal unless we are in power-save mode (WiFi would
-  // defeat deep sleep). DEV and DEMO both keep it reachable for configuration.
-  if (settings.mode != MODE_POWER) {
+  // Bring up the captive portal when the active profile enables it. The WiFi AP
+  // is password-protected (serial 'wifipass'); captive-portal detection still
+  // works once a client has joined.
+  if (profile.portal) {
     portalInit();
   }
 
   // Bring the panel up blank so it is guaranteed dark, then draw only when the
-  // mode allows it. DEV shows the boot animation + status; DEMO stays dark;
-  // POWER follows oledMode (dark until an uplink, if chosen).
+  // profile's OLED setting allows it. always-on shows the boot animation +
+  // status; uplink-only and off stay dark until an uplink (or never).
   displayInit();
-  if (oledUsed()) {
+  if (profile.oledMode == OLED_ALWAYS) {
     displayBootAnimation();
     displayShowStatus(appGetStats());
   }
@@ -245,8 +269,18 @@ void loop() {
   serialPoll();
   if (portalActive()) portalPoll();
 
-  if (settings.mode == MODE_POWER) {
-    // Power-save cycle. On a cold boot (USB/reset) stay awake for the config
+  // A portal-triggered sleep (switching to a sleep profile) waits briefly so the
+  // HTTP response reaches the browser before the AP is cut, then sleeps.
+  if (pendingSleep) {
+    if ((uint32_t)(millis() - pendingSleepMs) >= PORTAL_SLEEP_DELAY_MS) {
+      pendingSleep = false;
+      appGoToSleep(); // never returns
+    }
+    return;
+  }
+
+  if (profile.sleepCycle) {
+    // Deep-sleep cycle. On a cold boot (USB/reset) stay awake for the config
     // window so the device is always recoverable; on a timer wake, go straight
     // to the uplink + sleep to conserve power.
     if (coldBoot && settings.windowS > 0) {

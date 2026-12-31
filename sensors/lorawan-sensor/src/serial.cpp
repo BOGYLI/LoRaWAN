@@ -24,7 +24,11 @@ static void printHelp() {
   Serial.println(F("  window <seconds>                boot config window (0..3600)"));
   Serial.println(F("  paoff <dB>                      amplifier TX offset (0..25); higher = lower antenna power"));
   Serial.println(F("  duty <on|off>                   enforce the EU868 1% duty cycle"));
-  Serial.println(F("  oled <off|uplink>               battery-mode OLED: dark / light only on uplink"));
+  Serial.println(F("  oled <off|uplink|always>        OLED for the current profile: dark / uplink-only / always"));
+  Serial.println(F("  wifipass [password]             show/set the portal WiFi password (8-63 chars)"));
+  Serial.println(F("  prof <dev|demo|power> [feat]    configure a profile's feature toggles"));
+  Serial.println(F("      feat: oled <off|uplink|always>, portal <on|off>, sleep <on|off>, monitor <on|off>"));
+  Serial.println(F("      e.g. prof power oled off portal off sleep on monitor off"));
   Serial.println(F("  net <ttn|cs>                    switch active network + join"));
   Serial.println(F("  oaa <net> <joinEUI> <devEUI> <appKey>"));
   Serial.println(F("      joinEUI/devEUI = 16 hex chars, appKey = 32 hex chars"));
@@ -33,9 +37,26 @@ static void printHelp() {
   Serial.println(F("  clear                           erase session + rejoin"));
 }
 
+// OLED mode name <-> value (off / uplink / always).
+static const char* oledModeName(uint8_t m) {
+  switch (m) {
+    case OLED_UPLINK: return "uplink";
+    case OLED_ALWAYS: return "always";
+    default:          return "off";
+  }
+}
+static bool oledModeFromName(const char* s, uint8_t& out) {
+  if (strcasecmp(s, "off") == 0)    { out = OLED_OFF;    return true; }
+  if (strcasecmp(s, "uplink") == 0) { out = OLED_UPLINK; return true; }
+  if (strcasecmp(s, "always") == 0) { out = OLED_ALWAYS; return true; }
+  return false;
+}
+static const char* onOff(bool b) { return b ? "on" : "off"; }
+
 static void printStatus() {
-  AppStats st = appGetStats();
-  Settings s  = settingsLoad();
+  AppStats   st = appGetStats();
+  Settings   s  = settingsLoad();
+  ProfileCfg pc = profileLoad(s.mode);
 
   // Fresh sensor read so the status reflects the current moment.
   int16_t  tempT = 0;
@@ -52,7 +73,12 @@ static void printStatus() {
   Serial.printf("window     : %u s\n", (unsigned)s.windowS);
   Serial.printf("paoff      : %d dB\n", (int)s.paOffsetDb);
   Serial.printf("duty       : %s\n", s.dutyCycle ? "on" : "off");
-  Serial.printf("oled       : %s\n", (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
+  Serial.printf("oled       : %s   portal=%s  sleep=%s  monitor=%s\n",
+                oledModeName(pc.oledMode), onOff(pc.portal),
+                onOff(pc.sleepCycle), onOff(pc.monitor));
+  char apPass[64];
+  bool apStored = portalPassLoad(apPass, sizeof(apPass));
+  Serial.printf("wifi ap pw : %s%s\n", apPass, apStored ? "" : " (default)");
   Serial.printf("temperature: %.1f C\n", tempT / 10.0);
   Serial.printf("humidity   : %.1f %%\n", humT / 10.0);
   Serial.printf("battery    : %u mV (%d%%)\n", (unsigned)batMv, batPct);
@@ -171,19 +197,93 @@ static void cmdDuty() {
 }
 
 static void cmdOled() {
-  char* arg = strtok(nullptr, " ");
   Settings s = settingsLoad();
+  ProfileCfg c = profileLoad(s.mode);
+  char* arg = strtok(nullptr, " ");
   if (!arg) {
-    Serial.printf("oled = %s (usage: oled <off|uplink>)\n",
-                  (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
+    Serial.printf("oled = %s (usage: oled <off|uplink|always>)\n", oledModeName(c.oledMode));
     return;
   }
-  if (strcasecmp(arg, "off") == 0)         s.oledMode = OLED_OFF;
-  else if (strcasecmp(arg, "uplink") == 0) s.oledMode = OLED_UPLINK;
-  else { Serial.println(F("usage: oled <off|uplink>")); return; }
-  settingsSave(s);
-  appReloadSettings(); // apply to the running session
-  Serial.printf("oled = %s\n", (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
+  uint8_t om;
+  if (!oledModeFromName(arg, om)) {
+    Serial.println(F("usage: oled <off|uplink|always>"));
+    return;
+  }
+  c.oledMode = om;
+  profileSave(s.mode, c);
+  appReloadSettings(); // apply to the running session (refreshes the OLED)
+  Serial.printf("oled = %s\n", oledModeName(om));
+}
+
+static void cmdWifipass() {
+  char* arg = strtok(nullptr, " ");
+  if (!arg) {
+    char pass[64];
+    bool stored = portalPassLoad(pass, sizeof(pass));
+    Serial.printf("wifi password = %s%s (usage: wifipass <8-63 chars>)\n",
+                  pass, stored ? "" : "  [default]");
+    return;
+  }
+  size_t len = strlen(arg);
+  if (len < PORTAL_PASS_MIN || len > PORTAL_PASS_MAX) {
+    Serial.printf("password must be %u..%u characters\n",
+                  (unsigned)PORTAL_PASS_MIN, (unsigned)PORTAL_PASS_MAX);
+    return;
+  }
+  portalPassSave(arg);
+  Serial.println(F("wifi password updated - the AP uses it the next time the portal starts"));
+}
+
+static void cmdProf() {
+  Settings s = settingsLoad();
+  char* profArg = strtok(nullptr, " ");
+  if (!profArg) {
+    Serial.println(F("usage: prof <dev|demo|power> [oled <off|uplink|always>] [portal <on|off>]"));
+    Serial.println(F("       [sleep <on|off>] [monitor <on|off>]"));
+    return;
+  }
+  uint8_t m;
+  if (!modeFromName(profArg, m)) {
+    Serial.println(F("profile must be 'dev', 'demo' or 'power'"));
+    return;
+  }
+  ProfileCfg c = profileLoad(m);
+  bool changed = false;
+  char* feat;
+  while ((feat = strtok(nullptr, " ")) != nullptr) {
+    char* val = strtok(nullptr, " ");
+    if (!val) { Serial.println(F("each feature needs a value")); return; }
+    if (strcasecmp(feat, "oled") == 0) {
+      uint8_t om;
+      if (oledModeFromName(val, om)) { c.oledMode = om; changed = true; }
+      else Serial.println(F("oled must be off/uplink/always"));
+    } else if (strcasecmp(feat, "portal") == 0) {
+      if (strcasecmp(val, "on") == 0)       { c.portal = true;  changed = true; }
+      else if (strcasecmp(val, "off") == 0) { c.portal = false; changed = true; }
+      else Serial.println(F("portal must be on/off"));
+    } else if (strcasecmp(feat, "sleep") == 0) {
+      if (strcasecmp(val, "on") == 0)       { c.sleepCycle = true;  changed = true; }
+      else if (strcasecmp(val, "off") == 0) { c.sleepCycle = false; changed = true; }
+      else Serial.println(F("sleep must be on/off"));
+    } else if (strcasecmp(feat, "monitor") == 0) {
+      if (strcasecmp(val, "on") == 0)       { c.monitor = true;  changed = true; }
+      else if (strcasecmp(val, "off") == 0) { c.monitor = false; changed = true; }
+      else Serial.println(F("monitor must be on/off"));
+    } else {
+      Serial.printf("unknown feature '%s'\n", feat);
+    }
+  }
+  if (!changed) {
+    Serial.printf("profile '%s': oled=%s portal=%s sleep=%s monitor=%s\n",
+                  modeName(m), oledModeName(c.oledMode), onOff(c.portal),
+                  onOff(c.sleepCycle), onOff(c.monitor));
+    return;
+  }
+  profileSave(m, c);
+  if (m == s.mode) appReloadSettings(); // apply to the running session
+  Serial.printf("profile '%s' saved: oled=%s portal=%s sleep=%s monitor=%s\n",
+                modeName(m), oledModeName(c.oledMode), onOff(c.portal),
+                onOff(c.sleepCycle), onOff(c.monitor));
 }
 
 static void cmdNet() {
@@ -202,6 +302,7 @@ static void cmdNet() {
   }
   Serial.printf("switching to %s and joining...\n", networkName(net));
   Serial.println(loraSetNetwork(net) ? "joined" : "join failed");
+  appReloadSettings(); // refresh the OLED with the new network/session
 }
 
 static void cmdOaa() {
@@ -233,6 +334,7 @@ static void cmdOaa() {
     Serial.println("re-joining active network...");
     Serial.println(loraJoin() ? "joined" : "join failed");
   }
+  appReloadSettings(); // refresh the OLED
 }
 
 static void cmdKeys() {
@@ -256,6 +358,7 @@ static void cmdClear() {
   Serial.println(F("clearing persisted session..."));
   loraClearSession();
   Serial.println(loraIsJoined() ? "re-joined" : "re-join failed");
+  appReloadSettings(); // refresh the OLED
 }
 
 static void handleCommand(char* line) {
@@ -271,6 +374,8 @@ static void handleCommand(char* line) {
   if (strcasecmp(cmd, "paoff") == 0)    { cmdPaoff(); return; }
   if (strcasecmp(cmd, "duty") == 0)     { cmdDuty(); return; }
   if (strcasecmp(cmd, "oled") == 0)     { cmdOled(); return; }
+  if (strcasecmp(cmd, "wifipass") == 0) { cmdWifipass(); return; }
+  if (strcasecmp(cmd, "prof") == 0)     { cmdProf(); return; }
   if (strcasecmp(cmd, "net") == 0)      { cmdNet(); return; }
   if (strcasecmp(cmd, "oaa") == 0)      { cmdOaa(); return; }
   if (strcasecmp(cmd, "keys") == 0)     { cmdKeys(); return; }

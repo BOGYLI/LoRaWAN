@@ -36,3 +36,26 @@ void loraPowerDown();
 
 // The network currently selected in settings.
 NetworkId loraActiveNetwork();
+
+// --- Live frame monitoring -------------------------------------------------
+// RAM-only ring buffer of recent LoRaWAN frames, surfaced by the web portal so
+// the raw uplink/downlink payloads can be watched live. Not persisted.
+const uint8_t LORA_FRAME_DATA_MAX = 32;
+const uint8_t LORA_FRAME_LOG_SIZE = 12;
+
+struct FrameInfo {
+  uint32_t ts;       // millis() when the frame was logged
+  bool     downlink; // false = uplink (device -> network), true = downlink
+  uint8_t  len;      // payload bytes stored (capped at LORA_FRAME_DATA_MAX)
+  uint8_t  data[LORA_FRAME_DATA_MAX];
+  int16_t  result;   // sendReceive result for uplinks (0/1/2 or negative)
+};
+
+// Gate frame logging (per-profile 'monitor' toggle). Defaults to on.
+void loraSetFrameLog(bool enabled);
+// Record one frame (uplink or downlink) into the ring buffer.
+void loraLogFrame(bool downlink, const uint8_t* data, size_t len, int16_t result);
+// Frames currently logged; loraFrameGet(idx) with idx 0 = oldest.
+size_t loraFrameCount();
+bool   loraFrameGet(size_t idx, FrameInfo& out);
+void   loraFrameClear();

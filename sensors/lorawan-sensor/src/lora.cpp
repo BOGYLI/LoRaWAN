@@ -73,6 +73,42 @@ static void restoreSessionCb(uint8_t* buf, size_t len) {
   memcpy(buf, sessionBuf, len);
 }
 
+// --- Live frame monitor ----------------------------------------------------
+// RAM-only ring buffer of recent uplink/downlink frames, surfaced by the web
+// portal's /frames endpoint. Gated by the per-profile 'monitor' toggle.
+static FrameInfo frameLog[LORA_FRAME_LOG_SIZE];
+static size_t    frameCount = 0;
+static size_t    frameHead  = 0;
+static bool      frameLogOn = true;
+// Scratch buffer for a captured downlink payload (max LoRaWAN payload + NUL).
+static uint8_t   downBuf[RADIOLIB_LORAWAN_MAX_PAYLOAD_SIZE + 1];
+
+void loraSetFrameLog(bool enabled) { frameLogOn = enabled; }
+
+void loraLogFrame(bool downlink, const uint8_t* data, size_t len, int16_t result) {
+  if (!frameLogOn || !data) return;
+  FrameInfo& f = frameLog[frameHead];
+  f.ts       = millis();
+  f.downlink = downlink;
+  f.len      = (len > LORA_FRAME_DATA_MAX) ? LORA_FRAME_DATA_MAX : (uint8_t)len;
+  memcpy(f.data, data, f.len);
+  f.result   = result;
+  frameHead  = (frameHead + 1) % LORA_FRAME_LOG_SIZE;
+  if (frameCount < LORA_FRAME_LOG_SIZE) frameCount++;
+}
+
+size_t loraFrameCount() { return frameCount; }
+
+bool loraFrameGet(size_t idx, FrameInfo& out) {
+  if (idx >= frameCount) return false;
+  // frameHead points at the next write slot; idx 0 is the oldest retained frame.
+  size_t pos = (frameHead + LORA_FRAME_LOG_SIZE - frameCount + idx) % LORA_FRAME_LOG_SIZE;
+  out = frameLog[pos];
+  return true;
+}
+
+void loraFrameClear() { frameCount = 0; frameHead = 0; }
+
 // --- Public API ------------------------------------------------------------
 bool loraInit() {
   // Begin SPI on the Heltec V4 LoRa pins BEFORE radio.begin().
@@ -180,7 +216,17 @@ int16_t loraSend(const uint8_t* payload, size_t len) {
   // Guard against the restore-path UNUSED data rate before RadioLib indexes the
   // band data-rate table (see ensureUplinkDataRate()).
   node.ensureUplinkDataRate();
-  int16_t st = node.sendReceive(payload, len, LORAWAN_FPORT, false, nullptr, nullptr);
+
+  // Capture any downlink payload so it can be shown in the live frame monitor.
+  size_t   downLen = 0;
+  int16_t  st = node.sendReceive(payload, len, LORAWAN_FPORT, downBuf, &downLen, false);
+
+  // Record the uplink we sent (and the downlink, if one came back).
+  loraLogFrame(false, payload, len, st);
+  if (st > 0 && downLen > 0) {
+    loraLogFrame(true, downBuf, downLen, 0);
+  }
+
   if (st >= 0) {
     // sendReceive updated the session buffer (frame counters) via the store
     // callback; persist it so the next wake resumes from the right counters.

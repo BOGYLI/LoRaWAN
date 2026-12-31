@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "config.h"
 
 // Active network selection. Credentials + LoRaWAN session state are stored
 // per network so the device can switch between TTN and self-hosted ChirpStack.
@@ -17,7 +18,6 @@ struct Settings {
   uint8_t  mode;          // DeviceMode: dev / demo / power profile
   int8_t   paOffsetDb;    // amplifier TX compensation (higher = lower antenna power)
   bool     dutyCycle;     // enforce the band duty cycle (EU868 = 1%)
-  uint8_t  oledMode;      // OledMode: power-save OLED behaviour
 };
 
 // OTAA credentials for one network. EUIs are passed to RadioLib as uint64_t
@@ -35,6 +35,17 @@ bool storageInit();
 // Settings
 Settings settingsLoad();
 void     settingsSave(const Settings& s);
+
+// Per-profile feature configuration. profileLoad returns the stored record for
+// the given DeviceMode, or its built-in default (see config.h) when nothing was
+// saved yet. profileSave persists it.
+ProfileCfg profileLoad(uint8_t mode);
+void       profileSave(uint8_t mode, const ProfileCfg& c);
+
+// Captive-portal WiFi password (WPA2). portalPassLoad fills out with the stored
+// password or the default; returns false when the default is in use.
+bool portalPassLoad(char* out, size_t outLen);
+void portalPassSave(const char* pass);
 
 // Per-network OTAA keys
 NetworkKeys keysLoad(NetworkId net);

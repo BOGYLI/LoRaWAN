@@ -4,8 +4,9 @@
 
 // Start the WiFi access point + captive portal (DNS catch-all + web server).
 // Call once when the device is awake and not in power-save mode. Returns true
-// when the AP is up. The SSID is "LoRaWAN-<mac suffix>" and is open so that a
-// connecting phone/laptop is prompted (or auto-opened) to the config page.
+// when the AP is up. The SSID is "LoRaWAN-<mac suffix>" and is WPA2-protected
+// (password set over serial 'wifipass'); captive-portal detection still works
+// once a client has joined.
 bool portalInit();
 
 // True while the portal (AP + web server) is running.

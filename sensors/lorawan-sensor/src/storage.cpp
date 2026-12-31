@@ -25,7 +25,6 @@ Settings settingsLoad() {
     s.mode = DEFAULT_MODE;
     s.paOffsetDb = (int8_t)LORA_PA_OFFSET_DBM;
     s.dutyCycle = DEFAULT_DUTY_CYCLE;
-    s.oledMode = DEFAULT_OLED_MODE;
     return s;
   }
   s.activeNetwork = prefs.getUChar("net", NET_TTN);
@@ -34,7 +33,6 @@ Settings settingsLoad() {
   s.mode          = prefs.getUChar("mode", DEFAULT_MODE);
   s.paOffsetDb    = prefs.getChar("paoff", (char)LORA_PA_OFFSET_DBM);
   s.dutyCycle     = prefs.getBool("duty", DEFAULT_DUTY_CYCLE);
-  s.oledMode      = prefs.getUChar("oled", DEFAULT_OLED_MODE);
   return s;
 }
 
@@ -46,7 +44,57 @@ void settingsSave(const Settings& s) {
   prefs.putUChar("mode", s.mode);
   prefs.putChar("paoff", (char)s.paOffsetDb);
   prefs.putBool("duty", s.dutyCycle);
-  prefs.putUChar("oled", s.oledMode);
+}
+
+ProfileCfg profileLoad(uint8_t mode) {
+  ProfileCfg c;
+  if (mode > MODE_POWER) mode = MODE_DEV;
+  if (prefsReady) {
+    char key[16];
+    snprintf(key, sizeof(key), "prof%d", (int)mode);
+    if (prefs.getBytes(key, &c, sizeof(c)) == sizeof(c)) return c;
+  }
+  // Built-in defaults (see config.h).
+  switch (mode) {
+    case MODE_DEMO:
+      c.oledMode = OLED_OFF;    c.portal = true;  c.sleepCycle = false; c.monitor = true;
+      break;
+    case MODE_POWER:
+      c.oledMode = OLED_OFF;    c.portal = false; c.sleepCycle = true;  c.monitor = false;
+      break;
+    default:
+      c.oledMode = OLED_ALWAYS; c.portal = true;  c.sleepCycle = false; c.monitor = true;
+      break;
+  }
+  return c;
+}
+
+void profileSave(uint8_t mode, const ProfileCfg& c) {
+  if (!prefsReady) return;
+  char key[16];
+  snprintf(key, sizeof(key), "prof%d", (int)mode);
+  prefs.putBytes(key, &c, sizeof(c));
+}
+
+bool portalPassLoad(char* out, size_t outLen) {
+  uint8_t buf[80];
+  if (!prefsReady) {
+    snprintf(out, outLen, "%s", PORTAL_AP_PASS_DEFAULT);
+    return false;
+  }
+  size_t n = prefs.getBytes("apPass", buf, sizeof(buf) - 1);
+  if (n == 0) {
+    snprintf(out, outLen, "%s", PORTAL_AP_PASS_DEFAULT);
+    return false;
+  }
+  buf[n] = '\0';
+  snprintf(out, outLen, "%s", (char*)buf);
+  return true;
+}
+
+void portalPassSave(const char* pass) {
+  if (!prefsReady) return;
+  prefs.putBytes("apPass", pass, strlen(pass));
 }
 
 uint32_t uplinkTotalLoad() {
