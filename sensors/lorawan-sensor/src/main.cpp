@@ -21,7 +21,7 @@ static ProfileCfg profile;               // active profile's feature configurati
 static uint32_t   lastSendMs     = 0;
 static bool       firstSendDone  = false;
 static bool       coldBoot       = false; // true on power-on / USB / reset (not a timer wake)
-static bool       pendingSleep   = false; // portal asked to deep sleep (deferred for the HTTP response)
+static bool       pendingSleep   = false; // serial/portal asked to deep sleep (deferred by the grace period)
 static uint32_t   pendingSleepMs = 0;
 
 // Lifetime statistics, refreshed from NVS at boot and updated on each uplink.
@@ -45,12 +45,12 @@ static bool oledUsed() {
 // the next boot).
 void appReloadSettings() {
   settings = settingsLoad();
-  if (settings.mode > MODE_POWER) settings.mode = DEFAULT_MODE;
+  if (settings.mode > MODE_PRODUCTION) settings.mode = DEFAULT_MODE;
   profile  = profileLoad(settings.mode);
   loraSetFrameLog(profile.monitor);
   appRefreshDisplay();
   // Bring the portal up if the active profile wants it and it isn't running yet
-  // (e.g. switched from power to dev over serial). It is never torn down here;
+  // (e.g. switched from production to dev over serial). It is never torn down here;
   // appGoToSleep() stops it before deep sleep.
   if (profile.portal && !portalActive()) portalInit();
 }
@@ -63,11 +63,18 @@ void appRefreshDisplay() {
   displayShowStatus(appGetStats());
 }
 
-// Request a deep sleep from the portal. The sleep is deferred so the pending
-// HTTP response reaches the browser before the AP is cut (loop() acts on it).
+// Request a deferred deep sleep (serial 'mode production' or the portal). The
+// sleep waits out the grace period so the user can switch back to cancel, and
+// any pending HTTP response reaches the browser before the AP is cut.
 void appRequestSleep() {
   pendingSleep   = true;
   pendingSleepMs = millis();
+}
+
+// Cancel a pending deferred deep sleep (switching back to a non-sleep profile).
+void appCancelSleep() {
+  pendingSleep   = false;
+  pendingSleepMs = 0;
 }
 
 AppStats appGetStats() {
@@ -203,7 +210,7 @@ void setup() {
   serialInit();
   storageInit();
   settings = settingsLoad();
-  if (settings.mode > MODE_POWER) settings.mode = DEFAULT_MODE;
+  if (settings.mode > MODE_PRODUCTION) settings.mode = DEFAULT_MODE;
   profile  = profileLoad(settings.mode);
   loraSetFrameLog(profile.monitor);
 
@@ -211,7 +218,7 @@ void setup() {
   if (bootCounter < 0 || bootCounter > 100000) bootCounter = 0;
   bootCounter++;
 
-  // A timer wake means we are continuing a deep-sleep (power-save) cycle; any
+  // A timer wake means we are continuing a deep-sleep (production) cycle; any
   // other cause is a fresh power-on / USB / reset, which gets a config window.
   esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
   coldBoot = (cause != ESP_SLEEP_WAKEUP_TIMER);
@@ -269,10 +276,10 @@ void loop() {
   serialPoll();
   if (portalActive()) portalPoll();
 
-  // A portal-triggered sleep (switching to a sleep profile) waits briefly so the
-  // HTTP response reaches the browser before the AP is cut, then sleeps.
+  // A deferred sleep (switching to a sleep profile) waits out the grace period so
+  // the user can switch back to cancel and the HTTP response reaches the browser.
   if (pendingSleep) {
-    if ((uint32_t)(millis() - pendingSleepMs) >= PORTAL_SLEEP_DELAY_MS) {
+    if ((uint32_t)(millis() - pendingSleepMs) >= SLEEP_GRACE_MS) {
       pendingSleep = false;
       appGoToSleep(); // never returns
     }

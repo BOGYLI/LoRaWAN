@@ -50,6 +50,20 @@ static const char* resultText(const AppStats& st) {
   return "error";
 }
 
+// Decode the 6-byte sensor uplink payload (layout documented in config.h) into a
+// human-readable string. Returns false for anything that is not the expected
+// sensor frame (e.g. a downlink or a differently-sized payload).
+static bool decodeSensorPayload(const uint8_t* d, uint8_t len, String& out) {
+  if (len != PAYLOAD_LEN) return false;
+  int16_t  tempT = (int16_t)(((uint16_t)d[0] << 8) | d[1]);
+  uint16_t humT  = ((uint16_t)d[2] << 8) | d[3];
+  uint16_t batMv = ((uint16_t)d[4] << 8) | d[5];
+  out  = String(tempT / 10.0f, 1); out += " C  ";
+  out += String(humT / 10.0f, 1);  out += " %  ";
+  out += String(batMv);            out += " mV";
+  return true;
+}
+
 static String buildPage() {
   AppStats   st = appGetStats();
   Settings   s  = settingsLoad();
@@ -89,6 +103,7 @@ static String buildPage() {
   p += ".frame.tx .dir{color:#22c55e;}.frame.rx .dir{color:#38bdf8;}";
   p += ".frame .hex{color:#e2e8f0;word-break:break-all;flex:1;}";
   p += ".frame .meta{color:#94a3b8;font-size:11px;}";
+  p += ".frame .dec{color:#fbbf24;font-weight:600;}";
   p += "table{width:100%;border-collapse:collapse;}";
   p += "th,td{padding:6px;text-align:left;font-size:13px;border-bottom:1px solid #334155;}";
   p += "th{color:#94a3b8;font-size:11px;text-transform:uppercase;letter-spacing:.05em;}";
@@ -116,7 +131,7 @@ static String buildPage() {
     if (note == "saved")        p += "Settings saved.";
     else if (note == "joined")  p += "Settings saved and network re-joined.";
     else if (note == "sent")    p += "Uplink sent.";
-    else if (note == "sleeping") p += "Settings saved. The device is going to deep sleep.";
+    else if (note == "sleeping") p += "Production mode saved. The device deep sleeps in ~30 s - switch back to dev or demo to cancel.";
     else if (note == "keyerr")  p += "OTAA keys rejected: joinEUI/devEUI must be 16 hex chars, appKey 32 hex chars.";
     else if (note == "badargs") p += "Some values were out of range and were not applied.";
     else                        p += note;
@@ -140,7 +155,7 @@ static String buildPage() {
   // Live LoRa frame monitor (gated by the active profile's 'monitor' toggle).
   p += "<div class='frames'><h2>Live LoRa frames</h2>";
   if (pc.monitor) {
-    p += "<p class='hint'>Raw uplink (TX) and downlink (RX) payloads, newest first. Refreshes every 2 s.</p>";
+    p += "<p class='hint'>Uplink (TX) and downlink (RX) frames, newest first. Uplinks are decoded (temperature / humidity / battery). Refreshes every 2 s.</p>";
     p += "<div id='frameList'><div class='hint'>Loading...</div></div>";
   } else {
     p += "<p class='hint'>Frame monitoring is off for the active profile - enable it under Profile features below.</p>";
@@ -157,7 +172,7 @@ static String buildPage() {
   p += "<select name='mode'>";
   p += "<option value='dev'"; if (s.mode == MODE_DEV)   p += " selected"; p += ">Dev (exhaustive)</option>";
   p += "<option value='demo'"; if (s.mode == MODE_DEMO)  p += " selected"; p += ">Demo (portal, screen off)</option>";
-  p += "<option value='power'"; if (s.mode == MODE_POWER) p += " selected"; p += ">Power save (deep sleep)</option>";
+  p += "<option value='production'"; if (s.mode == MODE_PRODUCTION) p += " selected"; p += ">Production (deep sleep)</option>";
   p += "</select>";
   p += "</div><div>";
   p += "<label>Network</label>";
@@ -203,9 +218,9 @@ static String buildPage() {
   p += "<p class='hint'>Feature toggles per profile. The active profile applies immediately; others take effect when selected.</p>";
   p += "<table>";
   p += "<tr><th>Profile</th><th>OLED</th><th>Portal</th><th>Sleep cycle</th><th>Frame monitor</th></tr>";
-  const uint8_t profModes[3] = { MODE_DEV, MODE_DEMO, MODE_POWER };
-  const char*   profNames[3] = { "dev", "demo", "power" };
-  const char*   profLabels[3] = { "Dev (exhaustive)", "Demo (portal)", "Power (deep sleep)" };
+  const uint8_t profModes[3] = { MODE_DEV, MODE_DEMO, MODE_PRODUCTION };
+  const char*   profNames[3] = { "dev", "demo", "production" };
+  const char*   profLabels[3] = { "Dev (exhaustive)", "Demo (portal)", "Production (deep sleep)" };
   for (int i = 0; i < 3; i++) {
     ProfileCfg c = profileLoad(profModes[i]);
     p += "<tr><td>"; p += profLabels[i]; p += "</td>";
@@ -243,7 +258,7 @@ static String buildPage() {
   p += "var saveForm=document.querySelector(\"form[action='/save']\");";
   p += "if(saveForm){saveForm.addEventListener('submit',function(e){";
   p += "  var m=saveForm.querySelector(\"select[name='mode']\").value;";
-  p += "  if(m==='power'&&m!==curMode&&!confirm('Power-save mode will deep sleep and cut the WiFi. The portal will stop responding. Continue?')){e.preventDefault();}";
+  p += "  if(m==='production'&&m!==curMode&&!confirm('Production mode: after a 30 s grace period the device deep sleeps, cuts the WiFi portal and blanks the OLED. Switch back to dev/demo within 30 s to cancel. Continue?')){e.preventDefault();}";
   p += "});}";
   p += "function pollFrames(){if(!monOn)return;";
   p += "  fetch('/frames').then(function(r){return r.json();}).then(function(d){";
@@ -252,9 +267,11 @@ static String buildPage() {
   p += "    if(!fs.length){html='<div class=\"hint\">No frames logged yet.</div>';}";
   p += "    else{for(var i=fs.length-1;i>=0;i--){var f=fs[i];";
   p += "      var dir=(f.dir==='tx')?'TX':'RX';var cls=(f.dir==='tx')?'tx':'rx';";
-  p += "      html+='<div class=\"frame '+cls+'\"><span class=\"dir\">'+dir+'</span>'";
-  p += "        +'<span class=\"hex\">'+f.data+'</span>'";
-  p += "        +'<span class=\"meta\">'+f.len+'B'+((f.res>0)?(' RX'+f.res):'')+'</span></div>';}}";
+  p += "      var meta=f.len+'B'+((f.res>0)?(' RX'+f.res):'')+((typeof f.age==='number')?(' - '+f.age+'s ago'):'');";
+  p += "      html+='<div class=\"frame '+cls+'\"><span class=\"dir\">'+dir+'</span>';";
+  p += "      if(f.decoded){html+='<span class=\"dec\">'+f.decoded+'</span>';}";
+  p += "      html+='<span class=\"hex\">'+f.data+'</span>'";
+  p += "        +'<span class=\"meta\">'+meta+'</span></div>';}}";
   p += "    el.innerHTML=html;}).catch(function(){});}";
   p += "pollFrames();setInterval(pollFrames,2000);";
   p += "</script>";
@@ -305,6 +322,12 @@ static void handleFrames() {
     j += ",\"dir\":\""; j += f.downlink ? "rx" : "tx";
     j += "\",\"len\":"; j += f.len;
     j += ",\"res\":";  j += f.result;
+    uint32_t ageMs = (f.ts <= millis()) ? (millis() - f.ts) : 0;
+    j += ",\"age\":";  j += (uint32_t)(ageMs / 1000);
+    if (!f.downlink) {
+      String dec;
+      if (decodeSensorPayload(f.data, f.len, dec)) { j += ",\"decoded\":\""; j += dec; j += "\""; }
+    }
     j += ",\"data\":\"";
     for (uint8_t k = 0; k < f.len; k++) {
       char hex[3];
@@ -378,23 +401,24 @@ static void handleSave() {
   settingsSave(s);
   appReloadSettings(); // apply interval/window/mode/profile features to the running session
 
-  // If the newly selected profile deep sleeps, defer the sleep so this redirect
-  // reaches the browser before the AP is cut (otherwise the page just freezes).
   ProfileCfg pc = profileLoad(s.mode);
-  bool goingToSleep = modeChanged && pc.sleepCycle;
-
   const char* note;
-  if (goingToSleep) {
+  if (modeChanged && pc.sleepCycle) {
+    // Switched into a sleep profile: defer the deep sleep by the grace period so
+    // this redirect reaches the browser and the user can still switch back.
     note = "sleeping";
     appRequestSleep();
-  } else if (keysUpdated || netChanged) {
-    note = "joined";
-    Serial.println("[portal] re-joining after settings change");
-    loraJoin();
-  } else if (anyBad) {
-    note = "badargs";
   } else {
-    note = "saved";
+    if (modeChanged) appCancelSleep(); // switched away from a sleep profile: cancel a pending sleep
+    if (keysUpdated || netChanged) {
+      note = "joined";
+      Serial.println("[portal] re-joining after settings change");
+      loraJoin();
+    } else if (anyBad) {
+      note = "badargs";
+    } else {
+      note = "saved";
+    }
   }
 
   server.sendHeader("Location", String("/?note=") + note);
@@ -419,10 +443,10 @@ static bool parseOledMode(const String& v, uint8_t& out) {
   return false;
 }
 
-// Save the four feature toggles for each profile (dev / demo / power).
+// Save the four feature toggles for each profile (dev / demo / production).
 static void handleProfSave() {
-  const uint8_t modes[3] = { MODE_DEV, MODE_DEMO, MODE_POWER };
-  const char*   names[3] = { "dev", "demo", "power" };
+  const uint8_t modes[3] = { MODE_DEV, MODE_DEMO, MODE_PRODUCTION };
+  const char*   names[3] = { "dev", "demo", "production" };
   bool anyBad = false;
   for (int i = 0; i < 3; i++) {
     ProfileCfg c = profileLoad(modes[i]);

@@ -22,9 +22,13 @@ void appReloadSettings();
 // keeps the panel always-on.
 void appRefreshDisplay();
 
-// Ask main.cpp to deep sleep shortly (used by the portal after a mode change to
-// a sleep profile, so the HTTP response is delivered before the AP is cut).
+// Ask main.cpp to defer a deep sleep by the grace period (used by the serial
+// 'mode production' command and the portal, so the HTTP response is delivered
+// and the user can still switch back to cancel).
 void appRequestSleep();
+
+// Cancel a pending deferred deep sleep (switching back to a non-sleep profile).
+void appCancelSleep();
 
 // Snapshot of runtime statistics, shared by the serial console and the web portal.
 struct AppStats {

@@ -15,7 +15,7 @@ struct Settings {
   uint8_t  activeNetwork; // NetworkId
   uint32_t intervalS;     // uplink interval in seconds
   uint32_t windowS;       // seconds to stay awake after boot for serial config
-  uint8_t  mode;          // DeviceMode: dev / demo / power profile
+  uint8_t  mode;          // DeviceMode: dev / demo / production profile
   int8_t   paOffsetDb;    // amplifier TX compensation (higher = lower antenna power)
   bool     dutyCycle;     // enforce the band duty cycle (EU868 = 1%)
 };
@@ -65,5 +65,5 @@ void     uplinkTotalSave(uint32_t total);
 const char* networkName(NetworkId net);            // "ttn" / "cs"
 bool        networkFromName(const char* name, NetworkId& out);
 bool        keysValid(const NetworkKeys& k);
-const char* modeName(uint8_t mode);                // "dev" / "demo" / "power"
+const char* modeName(uint8_t mode);                // "dev" / "demo" / "production"
 bool        modeFromName(const char* name, uint8_t& out);

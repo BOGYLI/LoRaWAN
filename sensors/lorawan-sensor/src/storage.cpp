@@ -48,7 +48,7 @@ void settingsSave(const Settings& s) {
 
 ProfileCfg profileLoad(uint8_t mode) {
   ProfileCfg c;
-  if (mode > MODE_POWER) mode = MODE_DEV;
+  if (mode > MODE_PRODUCTION) mode = MODE_DEV;
   if (prefsReady) {
     char key[16];
     snprintf(key, sizeof(key), "prof%d", (int)mode);
@@ -59,7 +59,7 @@ ProfileCfg profileLoad(uint8_t mode) {
     case MODE_DEMO:
       c.oledMode = OLED_OFF;    c.portal = true;  c.sleepCycle = false; c.monitor = true;
       break;
-    case MODE_POWER:
+    case MODE_PRODUCTION:
       c.oledMode = OLED_OFF;    c.portal = false; c.sleepCycle = true;  c.monitor = false;
       break;
     default:
@@ -171,7 +171,7 @@ bool networkFromName(const char* name, NetworkId& out) {
 const char* modeName(uint8_t mode) {
   switch (mode) {
     case MODE_DEMO:  return "demo";
-    case MODE_POWER: return "power";
+    case MODE_PRODUCTION: return "production";
     default:         return "dev";
   }
 }
@@ -179,8 +179,9 @@ const char* modeName(uint8_t mode) {
 bool modeFromName(const char* name, uint8_t& out) {
   if (strcasecmp(name, "dev") == 0)   { out = MODE_DEV;   return true; }
   if (strcasecmp(name, "demo") == 0)  { out = MODE_DEMO;  return true; }
-  if (strcasecmp(name, "power") == 0 || strcasecmp(name, "powersave") == 0) {
-    out = MODE_POWER; return true;
+  if (strcasecmp(name, "production") == 0 || strcasecmp(name, "power") == 0 ||
+      strcasecmp(name, "powersave") == 0) {
+    out = MODE_PRODUCTION; return true;
   }
   return false;
 }

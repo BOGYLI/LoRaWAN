@@ -18,7 +18,7 @@ static void printHelp() {
   Serial.println(F("  help                            show this help"));
   Serial.println(F("  status                          device + network status"));
   Serial.println(F("  send                            measure sensors + send one uplink"));
-  Serial.println(F("  mode <dev|demo|power>           profile: dev=exhaustive, demo=portal, power=sleep"));
+  Serial.println(F("  mode <dev|demo|production>      profile: dev=exhaustive, demo=portal, production=sleep"));
   Serial.println(F("  sleep                           deep sleep for the interval now"));
   Serial.println(F("  interval <seconds>              uplink interval (10..86400)"));
   Serial.println(F("  window <seconds>                boot config window (0..3600)"));
@@ -26,9 +26,9 @@ static void printHelp() {
   Serial.println(F("  duty <on|off>                   enforce the EU868 1% duty cycle"));
   Serial.println(F("  oled <off|uplink|always>        OLED for the current profile: dark / uplink-only / always"));
   Serial.println(F("  wifipass [password]             show/set the portal WiFi password (8-63 chars)"));
-  Serial.println(F("  prof <dev|demo|power> [feat]    configure a profile's feature toggles"));
+  Serial.println(F("  prof <dev|demo|production> [feat] configure a profile's feature toggles"));
   Serial.println(F("      feat: oled <off|uplink|always>, portal <on|off>, sleep <on|off>, monitor <on|off>"));
-  Serial.println(F("      e.g. prof power oled off portal off sleep on monitor off"));
+  Serial.println(F("      e.g. prof production oled off portal off sleep on monitor off"));
   Serial.println(F("  net <ttn|cs>                    switch active network + join"));
   Serial.println(F("  oaa <net> <joinEUI> <devEUI> <appKey>"));
   Serial.println(F("      joinEUI/devEUI = 16 hex chars, appKey = 32 hex chars"));
@@ -121,17 +121,29 @@ static void cmdMode() {
   Settings s = settingsLoad();
   char* arg = strtok(nullptr, " ");
   if (!arg) {
-    Serial.printf("mode = %s (usage: mode <dev|demo|power>)\n", modeName(s.mode));
+    Serial.printf("mode = %s (usage: mode <dev|demo|production>)\n", modeName(s.mode));
     return;
   }
   uint8_t m;
   if (!modeFromName(arg, m)) {
-    Serial.println(F("mode must be 'dev', 'demo' or 'power'"));
+    Serial.println(F("mode must be 'dev', 'demo' or 'production'"));
     return;
   }
   s.mode = m;
   settingsSave(s);
   appReloadSettings(); // apply to the running session
+
+  // Warn before a sleep-enabled profile takes over, and give a grace window to
+  // cancel by switching back to dev/demo.
+  ProfileCfg pc = profileLoad(s.mode);
+  if (pc.sleepCycle) {
+    Serial.println(F("*** WARNING: production mode deep sleeps between uplinks, cuts the WiFi portal and blanks the OLED. ***"));
+    Serial.printf("Deep sleep in %u s - send 'mode dev' or 'mode demo' within that window to cancel.\n",
+                  (unsigned)(SLEEP_GRACE_MS / 1000));
+    appRequestSleep();
+  } else {
+    appCancelSleep();
+  }
   Serial.printf("mode = %s\n", modeName(s.mode));
 }
 
@@ -238,13 +250,13 @@ static void cmdProf() {
   Settings s = settingsLoad();
   char* profArg = strtok(nullptr, " ");
   if (!profArg) {
-    Serial.println(F("usage: prof <dev|demo|power> [oled <off|uplink|always>] [portal <on|off>]"));
+    Serial.println(F("usage: prof <dev|demo|production> [oled <off|uplink|always>] [portal <on|off>]"));
     Serial.println(F("       [sleep <on|off>] [monitor <on|off>]"));
     return;
   }
   uint8_t m;
   if (!modeFromName(profArg, m)) {
-    Serial.println(F("profile must be 'dev', 'demo' or 'power'"));
+    Serial.println(F("profile must be 'dev', 'demo' or 'production'"));
     return;
   }
   ProfileCfg c = profileLoad(m);

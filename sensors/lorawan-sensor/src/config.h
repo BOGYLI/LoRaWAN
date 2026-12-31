@@ -74,14 +74,14 @@ const bool    DEFAULT_DUTY_CYCLE = true;  // enforce the EU868 1% duty cycle
 enum DeviceMode : uint8_t {
   MODE_DEV   = 0,  // exhaustive dev mode (default): OLED on, portal up, full stats, stays awake
   MODE_DEMO  = 1,  // demo: portal up, OLED off, serial toggles, stays awake
-  MODE_POWER = 2,  // power saving: deep sleep between uplinks, portal off, OLED per oledMode
+  MODE_PRODUCTION = 2,  // production: deep sleep between uplinks, portal off, OLED per oledMode
 };
 const uint8_t DEFAULT_MODE = MODE_DEV;
 
 // ---------- Per-profile feature configuration ----------
 // Each profile independently configures four features: OLED behaviour, captive
 // portal, deep-sleep cycle and live frame monitoring. Defaults: dev = everything
-// on, demo = portal + monitoring (OLED off), power = sleep only. Tuned over the
+// on, demo = portal + monitoring (OLED off), production = sleep only. Tuned over the
 // web portal ("Profile features") or serial ('prof').
 struct ProfileCfg {
   uint8_t oledMode;  // OledMode
@@ -92,7 +92,7 @@ struct ProfileCfg {
 // Built-in defaults (implemented in storage.cpp profileLoad()):
 //   dev   = OLED always-on, portal on,  sleep off, monitor on
 //   demo  = OLED off,       portal on,  sleep off, monitor on
-//   power = OLED off,       portal off, sleep on,  monitor off
+//   production = OLED off,  portal off, sleep on,  monitor off
 
 // ---------- Web portal WiFi ----------
 // The captive-portal AP is protected with WPA2 so only people who know the
@@ -102,9 +102,10 @@ struct ProfileCfg {
 #define PORTAL_AP_PASS_DEFAULT "lora-sensor"
 const uint8_t PORTAL_PASS_MIN = 8;
 const uint8_t PORTAL_PASS_MAX = 63;
-// Grace period before a portal-requested deep sleep cuts the AP, so the pending
-// HTTP response reaches the browser first (otherwise the page just freezes).
-const uint32_t PORTAL_SLEEP_DELAY_MS = 1500;
+// Grace period before a requested deep sleep (serial 'mode production' or the
+// portal) cuts power. Gives the user a window to switch back to dev/demo and
+// cancel, and lets any pending HTTP response reach the browser first.
+const uint32_t SLEEP_GRACE_MS = 30000;
 
 // Serial command validation bounds
 const uint32_t MIN_INTERVAL_S = 10;

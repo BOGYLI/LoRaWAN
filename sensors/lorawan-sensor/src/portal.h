@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 // Start the WiFi access point + captive portal (DNS catch-all + web server).
-// Call once when the device is awake and not in power-save mode. Returns true
+// Call once when the device is awake and not in production mode. Returns true
 // when the AP is up. The SSID is "LoRaWAN-<mac suffix>" and is WPA2-protected
 // (password set over serial 'wifipass'); captive-portal detection still works
 // once a client has joined.
