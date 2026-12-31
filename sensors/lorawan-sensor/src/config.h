@@ -62,13 +62,21 @@ const uint32_t DEFAULT_INTERVAL_S = 300;
 // Seconds the device stays awake after boot to accept serial commands
 const uint32_t DEFAULT_WINDOW_S = 60;
 
-// OLED behaviour in battery (non-dev) mode.
+// OLED behaviour in power-save mode.
 enum OledMode : uint8_t {
-  OLED_OFF    = 0,  // panel stays dark outside dev mode
+  OLED_OFF    = 0,  // panel stays dark
   OLED_UPLINK = 1,  // lights up only while an uplink is in flight
 };
 const uint8_t DEFAULT_OLED_MODE  = OLED_OFF;
 const bool    DEFAULT_DUTY_CYCLE = true;  // enforce the EU868 1% duty cycle
+
+// Operation mode / profile. Chosen over serial ('mode') or the web portal.
+enum DeviceMode : uint8_t {
+  MODE_DEV   = 0,  // exhaustive dev mode (default): OLED on, portal up, full stats, stays awake
+  MODE_DEMO  = 1,  // demo: portal up, OLED off, serial toggles, stays awake
+  MODE_POWER = 2,  // power saving: deep sleep between uplinks, portal off, OLED per oledMode
+};
+const uint8_t DEFAULT_MODE = MODE_DEV;
 
 // Serial command validation bounds
 const uint32_t MIN_INTERVAL_S = 10;

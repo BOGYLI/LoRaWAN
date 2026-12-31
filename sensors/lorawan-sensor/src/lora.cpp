@@ -19,6 +19,24 @@ public:
     }
     return devNonce;
   }
+  // On the session-restore path RadioLib never assigns a local uplink data rate:
+  // createSession() (the only place that computes a default DR) runs on fresh joins
+  // and merely sends it via a MAC command. channels[UPLINK].dr therefore stays
+  // UNUSED(15), and transmitUplink()/getMaxPayloadLen() index band->dataRates[15],
+  // out of bounds for EU868 -> garbage (zero) bandwidth -> IntegerDivideByZero.
+  // Assign the mid-range DR RadioLib would otherwise pick at join time.
+  void ensureUplinkDataRate() {
+    if (channels[RADIOLIB_LORAWAN_UPLINK].dr != RADIOLIB_LORAWAN_DATA_RATE_UNUSED) {
+      return;
+    }
+    uint8_t drUp;
+    if (band->bandType == RADIOLIB_LORAWAN_BAND_DYNAMIC) {
+      drUp = (band->txFreqs[0].drMin + band->txFreqs[0].drMax + 1) / 2;
+    } else {
+      drUp = (band->txSpans[0].drMin + band->txSpans[0].drMax + 1) / 2;
+    }
+    channels[RADIOLIB_LORAWAN_UPLINK].dr = drUp;
+  }
 };
 
 // --- Radio objects ---------------------------------------------------------
@@ -159,6 +177,9 @@ bool loraJoin() {
 
 int16_t loraSend(const uint8_t* payload, size_t len) {
   if (!node.isActivated()) return RADIOLIB_ERR_NETWORK_NOT_JOINED;
+  // Guard against the restore-path UNUSED data rate before RadioLib indexes the
+  // band data-rate table (see ensureUplinkDataRate()).
+  node.ensureUplinkDataRate();
   int16_t st = node.sendReceive(payload, len, LORAWAN_FPORT, false, nullptr, nullptr);
   if (st >= 0) {
     // sendReceive updated the session buffer (frame counters) via the store

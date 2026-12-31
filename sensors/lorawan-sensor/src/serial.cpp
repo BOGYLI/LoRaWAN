@@ -18,7 +18,7 @@ static void printHelp() {
   Serial.println(F("  help                            show this help"));
   Serial.println(F("  status                          device + network status"));
   Serial.println(F("  send                            measure sensors + send one uplink"));
-  Serial.println(F("  dev [on|off]                    dev mode: stay awake (on) / battery cycle (off)"));
+  Serial.println(F("  mode <dev|demo|power>           profile: dev=exhaustive, demo=portal, power=sleep"));
   Serial.println(F("  sleep                           deep sleep for the interval now"));
   Serial.println(F("  interval <seconds>              uplink interval (10..86400)"));
   Serial.println(F("  window <seconds>                boot config window (0..3600)"));
@@ -34,20 +34,40 @@ static void printHelp() {
 }
 
 static void printStatus() {
-  Settings s = settingsLoad();
-  NetworkId net = (NetworkId)s.activeNetwork;
+  AppStats st = appGetStats();
+  Settings s  = settingsLoad();
+
+  // Fresh sensor read so the status reflects the current moment.
+  int16_t  tempT = 0;
+  uint16_t humT  = 0;
+  sensorsReadDHT(tempT, humT);
   uint16_t batMv = sensorsReadBatteryMv();
   int batPct = sensorsBatteryPercent(batMv);
+
   Serial.println(F("---- status ----"));
-  Serial.printf("network   : %s\n", networkName(net));
-  Serial.printf("joined    : %s\n", loraIsJoined() ? "yes" : "no");
-  Serial.printf("devMode   : %s\n", s.devMode ? "on" : "off");
-  Serial.printf("interval  : %u s\n", (unsigned)s.intervalS);
-  Serial.printf("window    : %u s\n", (unsigned)s.windowS);
-  Serial.printf("paoff     : %d dB\n", (int)s.paOffsetDb);
-  Serial.printf("duty      : %s\n", s.dutyCycle ? "on" : "off");
-  Serial.printf("oled      : %s\n", (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
-  Serial.printf("battery   : %u mV (%d%%)\n", (unsigned)batMv, batPct);
+  Serial.printf("network    : %s\n", networkName(st.network));
+  Serial.printf("joined     : %s\n", st.joined ? "yes" : "no");
+  Serial.printf("mode       : %s\n", modeName(st.mode));
+  Serial.printf("interval   : %u s\n", (unsigned)s.intervalS);
+  Serial.printf("window     : %u s\n", (unsigned)s.windowS);
+  Serial.printf("paoff      : %d dB\n", (int)s.paOffsetDb);
+  Serial.printf("duty       : %s\n", s.dutyCycle ? "on" : "off");
+  Serial.printf("oled       : %s\n", (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
+  Serial.printf("temperature: %.1f C\n", tempT / 10.0);
+  Serial.printf("humidity   : %.1f %%\n", humT / 10.0);
+  Serial.printf("battery    : %u mV (%d%%)\n", (unsigned)batMv, batPct);
+  Serial.printf("boots      : %lu\n", (unsigned long)st.bootCount);
+  Serial.printf("uplinks    : %lu this boot / %lu total\n",
+                (unsigned long)st.bootUplinks, (unsigned long)st.totalUplinks);
+  const char* res;
+  if (!st.sentOnce)            res = "idle";
+  else if (st.lastResult == 0) res = "sent";
+  else if (st.lastResult == 1) res = "sent + RX1";
+  else if (st.lastResult == 2) res = "sent + RX2";
+  else                         res = "error";
+  Serial.printf("last uplink: %s\n", res);
+  Serial.printf("uptime     : %lu s\n", (unsigned long)(st.uptimeMs / 1000));
+  Serial.printf("heap       : %lu KB free\n", (unsigned long)(st.freeHeap / 1024));
   Serial.println(F("---------------"));
 }
 
@@ -71,14 +91,22 @@ static bool parseAppKey(const char* s, uint8_t* out) {
 }
 
 // --- Command handlers (strtok continues from the command token) ------------
-static void cmdDev() {
+static void cmdMode() {
   Settings s = settingsLoad();
   char* arg = strtok(nullptr, " ");
-  if (arg && strcasecmp(arg, "on") == 0)       s.devMode = true;
-  else if (arg && strcasecmp(arg, "off") == 0) s.devMode = false;
-  else                                         s.devMode = !s.devMode;
+  if (!arg) {
+    Serial.printf("mode = %s (usage: mode <dev|demo|power>)\n", modeName(s.mode));
+    return;
+  }
+  uint8_t m;
+  if (!modeFromName(arg, m)) {
+    Serial.println(F("mode must be 'dev', 'demo' or 'power'"));
+    return;
+  }
+  s.mode = m;
   settingsSave(s);
-  Serial.printf("devMode = %s\n", s.devMode ? "on" : "off");
+  appReloadSettings(); // apply to the running session
+  Serial.printf("mode = %s\n", modeName(s.mode));
 }
 
 static void cmdInterval() {
@@ -93,6 +121,7 @@ static void cmdInterval() {
   Settings s = settingsLoad();
   s.intervalS = (uint32_t)v;
   settingsSave(s);
+  appReloadSettings(); // apply to the running session
   Serial.printf("interval = %u s\n", (unsigned)s.intervalS);
 }
 
@@ -107,6 +136,7 @@ static void cmdWindow() {
   Settings s = settingsLoad();
   s.windowS = (uint32_t)v;
   settingsSave(s);
+  appReloadSettings(); // apply to the running session
   Serial.printf("window = %u s\n", (unsigned)s.windowS);
 }
 
@@ -152,6 +182,7 @@ static void cmdOled() {
   else if (strcasecmp(arg, "uplink") == 0) s.oledMode = OLED_UPLINK;
   else { Serial.println(F("usage: oled <off|uplink>")); return; }
   settingsSave(s);
+  appReloadSettings(); // apply to the running session
   Serial.printf("oled = %s\n", (s.oledMode == OLED_UPLINK) ? "uplink" : "off");
 }
 
@@ -234,7 +265,7 @@ static void handleCommand(char* line) {
   if (strcasecmp(cmd, "status") == 0)   { printStatus(); return; }
   if (strcasecmp(cmd, "send") == 0)     { appSendCycle(); return; }
   if (strcasecmp(cmd, "sleep") == 0)    { appGoToSleep(); return; }
-  if (strcasecmp(cmd, "dev") == 0)      { cmdDev(); return; }
+  if (strcasecmp(cmd, "mode") == 0)    { cmdMode(); return; }
   if (strcasecmp(cmd, "interval") == 0) { cmdInterval(); return; }
   if (strcasecmp(cmd, "window") == 0)   { cmdWindow(); return; }
   if (strcasecmp(cmd, "paoff") == 0)    { cmdPaoff(); return; }

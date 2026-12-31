@@ -7,20 +7,65 @@
 #include "display.h"
 #include "lora.h"
 #include "serial.h"
+#include "portal.h"
 #include "app.h"
 
-// Boot counter retained across deep sleep (RTC slow memory).
+// Boot counter retained across deep sleep (RTC slow memory). Counts setup()
+// calls within one power-on session, i.e. "boots since last power-on".
 RTC_DATA_ATTR int bootCounter = 0;
+// Uplinks sent within the current power-on session (RTC, survives deep sleep).
+RTC_DATA_ATTR uint32_t bootUplinks = 0;
 
 static Settings settings;
-static uint32_t lastSendMs   = 0;
+static uint32_t lastSendMs    = 0;
 static bool     firstSendDone = false;
+static bool     coldBoot      = false;  // true on power-on / USB / reset (not a timer wake)
 
-// Whether the OLED draws anything this boot: always in dev mode, or in battery
-// mode when the user picked the "uplink" OLED behaviour. In OLED_OFF battery mode
-// the panel is brought up blank and left dark.
+// Lifetime statistics, refreshed from NVS at boot and updated on each uplink.
+static uint32_t totalUplinks = 0;
+static bool     sentOnce     = false;
+static int16_t  lastResult   = 0;
+static int16_t  lastTempT    = 0;
+static uint16_t lastHumT     = 0;
+static uint16_t lastBatMv    = 0;
+static int      lastBatPct   = 0;
+
+// Whether the OLED draws anything this boot:
+//   DEV   -> always on (boot animation + status + send feedback)
+//   DEMO  -> off (portal is the interface)
+//   POWER -> follows the oledMode setting (dark, or light only on uplink)
 static bool oledUsed() {
-  return settings.devMode || settings.oledMode == OLED_UPLINK;
+  switch (settings.mode) {
+    case MODE_DEV:  return true;
+    case MODE_DEMO: return false;
+    default:        return settings.oledMode == OLED_UPLINK;
+  }
+}
+
+// Refresh the runtime settings from NVS (called after serial/portal changes so
+// interval/window/mode/oled apply to the running session, not just the next boot).
+void appReloadSettings() {
+  settings = settingsLoad();
+  if (settings.mode > MODE_POWER) settings.mode = DEFAULT_MODE;
+}
+
+AppStats appGetStats() {
+  AppStats st;
+  st.bootCount   = (uint32_t)bootCounter;
+  st.bootUplinks = bootUplinks;
+  st.totalUplinks = totalUplinks;
+  st.sentOnce    = sentOnce;
+  st.lastResult  = lastResult;
+  st.lastTempT   = lastTempT;
+  st.lastHumT    = lastHumT;
+  st.lastBatMv   = lastBatMv;
+  st.lastBatPct  = lastBatPct;
+  st.uptimeMs    = millis();
+  st.freeHeap    = ESP.getFreeHeap();
+  st.mode        = settings.mode;
+  st.joined      = loraIsJoined();
+  st.network     = loraActiveNetwork();
+  return st;
 }
 
 // Measure sensors, build the 6-byte uplink, send it, update the display.
@@ -31,23 +76,28 @@ void appSendCycle() {
   uint16_t batMv = sensorsReadBatteryMv();
   int batPct = sensorsBatteryPercent(batMv);
 
+  lastTempT  = tempT;
+  lastHumT   = humT;
+  lastBatMv  = batMv;
+  lastBatPct = batPct;
+
   Serial.printf("[app] T=%.1fC H=%.1f%% Bat=%umV(%d%%) DHT=%s\n",
                 tempT / 10.0, humT / 10.0, (unsigned)batMv, batPct,
                 dhtOk ? "ok" : "FAIL");
 
   if (!dhtOk) {
     Serial.println("[app] DHT read failed - skipping uplink");
-    if (oledUsed()) displayShow("LoRaWAN sensor", "DHT22 ERROR", "check sensor", "");
+    if (oledUsed()) displayShow("DHT22 ERROR", "check sensor", "", "");
     return;
   }
 
   // loraIsJoined() is the authoritative node state: serial commands (net/oaa/clear)
-  // can join or clear the session without this module seeing it.
+  // and the portal can join or clear the session without this module seeing it.
   if (!loraIsJoined()) {
     Serial.println("[app] not joined - attempting OTAA join");
     if (!loraJoin()) {
-      Serial.println("[app] not joined - enter keys via 'oaa' (type 'help')");
-      if (oledUsed()) displayShow("LoRaWAN sensor", "NOT JOINED", "enter keys:", "serial 'oaa'");
+      Serial.println("[app] not joined - enter keys via serial 'oaa' or the web portal");
+      if (oledUsed()) displayShow("NOT JOINED", "enter keys:", "serial 'oaa'", "or portal");
       return;
     }
   }
@@ -65,6 +115,9 @@ void appSendCycle() {
   payload[5] = (uint8_t)(batMv & 0xFF);
 
   int16_t st = loraSend(payload, PAYLOAD_LEN);
+  sentOnce   = true;
+  lastResult = st;
+
   if (st == 0) {
     Serial.println("[app] uplink sent (no downlink)");
   } else if (st > 0) {
@@ -76,21 +129,30 @@ void appSendCycle() {
     Serial.printf("[app] send failed: %d\n", (int)st);
   }
 
+  // Count every transmitted uplink (st >= 0: sent, with or without a downlink).
+  if (st >= 0) {
+    bootUplinks++;
+    totalUplinks++;
+    uplinkTotalSave(totalUplinks);
+  }
+
   if (oledUsed()) {
-    char l2[24], l3[24];
-    snprintf(l2, sizeof(l2), "T %.1fC H %.1f%%", tempT / 10.0, humT / 10.0);
-    snprintf(l3, sizeof(l3), "Bat %umV %d%%", (unsigned)batMv, batPct);
-    displayShow("LoRaWAN sensor", l2, l3,
-                st == 0 ? "uplink sent" : (st > 0 ? "sent + dl" : "send error"));
+    if (st >= 0) {
+      displaySendAnimation(bootUplinks);  // smooth "transmitting" feedback
+      displayShowStatus(appGetStats());   // settle on the rich status screen
+    } else {
+      displayShow("SEND ERROR", "", "", "");
+    }
   }
 }
 
 // Power down peripherals and enter deep sleep for the configured interval.
 void appGoToSleep() {
   Serial.printf("[app] deep sleep for %u s\n", (unsigned)settings.intervalS);
-  displayOff();                        // blank the panel + SSD1306 power-save
-  digitalWrite(BATTERY_CTRL_PIN, LOW); // battery divider off
-  loraPowerDown();                     // radio.sleep()
+  portalStop();                         // WiFi off to save power
+  displayOff();                         // blank the panel + SSD1306 power-save
+  digitalWrite(BATTERY_CTRL_PIN, LOW);  // battery divider off
+  loraPowerDown();                      // radio.sleep()
 
   // External amplifier off before sleep.
   digitalWrite(LORA_AMP_POWER, LOW);
@@ -120,18 +182,19 @@ void setup() {
   serialInit();
   storageInit();
   settings = settingsLoad();
+  if (settings.mode > MODE_POWER) settings.mode = DEFAULT_MODE;
 
   // Guard against uninitialized RTC data on a cold boot.
   if (bootCounter < 0 || bootCounter > 100000) bootCounter = 0;
   bootCounter++;
 
-  // A fresh boot (power-on / USB / reset) forces dev mode so the device is
-  // always configurable over serial. Deep-sleep timer wakes keep the
-  // persisted devMode (battery cycle).
+  // A timer wake means we are continuing a deep-sleep (power-save) cycle; any
+  // other cause is a fresh power-on / USB / reset, which gets a config window.
   esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
-  if (cause != ESP_SLEEP_WAKEUP_TIMER) {
-    settings.devMode = true; // runtime override (not persisted)
-  }
+  coldBoot = (cause != ESP_SLEEP_WAKEUP_TIMER);
+
+  // Load the lifetime uplink counter from NVS.
+  totalUplinks = uplinkTotalLoad();
 
   // Release the deep-sleep pin holds set by appGoToSleep() so Vext can come back
   // on and the amplifier control lines can be driven again. (The timer wake also
@@ -147,31 +210,32 @@ void setup() {
   bool radioReady = loraInit();
   if (!radioReady) {
     Serial.println("[main] radio init failed");
-    settings.devMode = true; // stay awake for diagnosis
   }
 
   bool joined = radioReady && loraJoin();
   if (!joined) {
-    Serial.println("[main] not joined - configure via serial ('help')");
-    settings.devMode = true; // stay awake to allow configuration
+    Serial.println("[main] not joined - configure via serial ('help') or the web portal");
+  }
+
+  // Bring up the captive portal unless we are in power-save mode (WiFi would
+  // defeat deep sleep). DEV and DEMO both keep it reachable for configuration.
+  if (settings.mode != MODE_POWER) {
+    portalInit();
   }
 
   // Bring the panel up blank so it is guaranteed dark, then draw only when the
-  // mode allows it. Dev mode shows the boot animation + status; OLED_UPLINK stays
-  // dark until an uplink (drawn in appSendCycle); OLED_OFF stays dark all cycle.
+  // mode allows it. DEV shows the boot animation + status; DEMO stays dark;
+  // POWER follows oledMode (dark until an uplink, if chosen).
   displayInit();
-  if (settings.devMode) {
+  if (oledUsed()) {
     displayBootAnimation();
-    char l1[24], l2[24];
-    snprintf(l1, sizeof(l1), "Net: %s", networkName(loraActiveNetwork()));
-    snprintf(l2, sizeof(l2), "Joined: %s", joined ? "yes" : "no");
-    displayShow("LoRaWAN sensor", l1, l2, "dev mode");
+    displayShowStatus(appGetStats());
   }
 
-  Serial.printf("[main] boot #%d net=%s joined=%s devMode=%s oled=%s\n",
+  Serial.printf("[main] boot #%d net=%s joined=%s mode=%s uplinks=%lu/%lu\n",
                 bootCounter, networkName(loraActiveNetwork()),
-                joined ? "yes" : "no", settings.devMode ? "on" : "off",
-                settings.oledMode == OLED_UPLINK ? "uplink" : "off");
+                joined ? "yes" : "no", modeName(settings.mode),
+                (unsigned long)bootUplinks, (unsigned long)totalUplinks);
 
   lastSendMs    = millis();
   firstSendDone = false;
@@ -179,21 +243,32 @@ void setup() {
 
 void loop() {
   serialPoll();
+  if (portalActive()) portalPoll();
 
-  if (settings.devMode) {
-    // Stay awake: first uplink after the boot window, then every interval.
+  if (settings.mode == MODE_POWER) {
+    // Power-save cycle. On a cold boot (USB/reset) stay awake for the config
+    // window so the device is always recoverable; on a timer wake, go straight
+    // to the uplink + sleep to conserve power.
+    if (coldBoot && settings.windowS > 0) {
+      uint32_t winMs = settings.windowS * 1000UL;
+      if ((uint32_t)(millis() - lastSendMs) < winMs) {
+        delay(10);
+        return;
+      }
+    }
+    appSendCycle();
+    appGoToSleep(); // never returns
+  } else {
+    // DEV / DEMO: stay awake. First uplink after the boot window, then every
+    // interval. The portal (if active) is serviced every iteration.
     uint32_t delayS  = firstSendDone ? settings.intervalS : settings.windowS;
     uint32_t delayMs = delayS * 1000;
     uint32_t now = millis();
-    if (now - lastSendMs >= delayMs) {
+    if ((uint32_t)(now - lastSendMs) >= delayMs) {
       lastSendMs     = now;
       firstSendDone  = true;
       appSendCycle();
     }
     delay(10);
-  } else {
-    // Battery cycle: measure, send once, then deep sleep.
-    appSendCycle();
-    appGoToSleep(); // never returns
   }
 }

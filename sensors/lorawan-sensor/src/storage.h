@@ -14,10 +14,10 @@ struct Settings {
   uint8_t  activeNetwork; // NetworkId
   uint32_t intervalS;     // uplink interval in seconds
   uint32_t windowS;       // seconds to stay awake after boot for serial config
-  bool     devMode;       // true = stay awake (dev), false = deep-sleep cycle
+  uint8_t  mode;          // DeviceMode: dev / demo / power profile
   int8_t   paOffsetDb;    // amplifier TX compensation (higher = lower antenna power)
   bool     dutyCycle;     // enforce the band duty cycle (EU868 = 1%)
-  uint8_t  oledMode;      // OledMode: battery-mode OLED behaviour
+  uint8_t  oledMode;      // OledMode: power-save OLED behaviour
 };
 
 // OTAA credentials for one network. EUIs are passed to RadioLib as uint64_t
@@ -46,7 +46,13 @@ bool blobLoad(NetworkId net, const char* tag, uint8_t* buf, size_t maxLen, size_
 bool blobSave(NetworkId net, const char* tag, const uint8_t* buf, size_t len);
 void blobErase(NetworkId net, const char* tag);
 
+// Lifetime uplink counter (persisted across boots and deep sleep).
+uint32_t uplinkTotalLoad();
+void     uplinkTotalSave(uint32_t total);
+
 // Helpers
 const char* networkName(NetworkId net);            // "ttn" / "cs"
 bool        networkFromName(const char* name, NetworkId& out);
 bool        keysValid(const NetworkKeys& k);
+const char* modeName(uint8_t mode);                // "dev" / "demo" / "power"
+bool        modeFromName(const char* name, uint8_t& out);

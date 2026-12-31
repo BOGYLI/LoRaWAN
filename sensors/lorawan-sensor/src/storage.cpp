@@ -22,7 +22,7 @@ Settings settingsLoad() {
     s.activeNetwork = NET_TTN;
     s.intervalS = DEFAULT_INTERVAL_S;
     s.windowS = DEFAULT_WINDOW_S;
-    s.devMode = true;
+    s.mode = DEFAULT_MODE;
     s.paOffsetDb = (int8_t)LORA_PA_OFFSET_DBM;
     s.dutyCycle = DEFAULT_DUTY_CYCLE;
     s.oledMode = DEFAULT_OLED_MODE;
@@ -31,7 +31,7 @@ Settings settingsLoad() {
   s.activeNetwork = prefs.getUChar("net", NET_TTN);
   s.intervalS     = prefs.getUInt("interval", DEFAULT_INTERVAL_S);
   s.windowS       = prefs.getUInt("window", DEFAULT_WINDOW_S);
-  s.devMode       = prefs.getBool("devmode", true);
+  s.mode          = prefs.getUChar("mode", DEFAULT_MODE);
   s.paOffsetDb    = prefs.getChar("paoff", (char)LORA_PA_OFFSET_DBM);
   s.dutyCycle     = prefs.getBool("duty", DEFAULT_DUTY_CYCLE);
   s.oledMode      = prefs.getUChar("oled", DEFAULT_OLED_MODE);
@@ -43,10 +43,20 @@ void settingsSave(const Settings& s) {
   prefs.putUChar("net", s.activeNetwork);
   prefs.putUInt("interval", s.intervalS);
   prefs.putUInt("window", s.windowS);
-  prefs.putBool("devmode", s.devMode);
+  prefs.putUChar("mode", s.mode);
   prefs.putChar("paoff", (char)s.paOffsetDb);
   prefs.putBool("duty", s.dutyCycle);
   prefs.putUChar("oled", s.oledMode);
+}
+
+uint32_t uplinkTotalLoad() {
+  if (!prefsReady) return 0;
+  return prefs.getUInt("uplTotal", 0);
+}
+
+void uplinkTotalSave(uint32_t total) {
+  if (!prefsReady) return;
+  prefs.putUInt("uplTotal", total);
 }
 
 static void netKey(NetworkId net, const char* suffix, char* out, size_t outLen) {
@@ -107,6 +117,23 @@ const char* networkName(NetworkId net) {
 bool networkFromName(const char* name, NetworkId& out) {
   if (strcasecmp(name, "ttn") == 0) { out = NET_TTN; return true; }
   if (strcasecmp(name, "cs") == 0 || strcasecmp(name, "chirpstack") == 0) { out = NET_CS; return true; }
+  return false;
+}
+
+const char* modeName(uint8_t mode) {
+  switch (mode) {
+    case MODE_DEMO:  return "demo";
+    case MODE_POWER: return "power";
+    default:         return "dev";
+  }
+}
+
+bool modeFromName(const char* name, uint8_t& out) {
+  if (strcasecmp(name, "dev") == 0)   { out = MODE_DEV;   return true; }
+  if (strcasecmp(name, "demo") == 0)  { out = MODE_DEMO;  return true; }
+  if (strcasecmp(name, "power") == 0 || strcasecmp(name, "powersave") == 0) {
+    out = MODE_POWER; return true;
+  }
   return false;
 }
 
